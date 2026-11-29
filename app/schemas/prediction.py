@@ -1,9 +1,10 @@
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TargetGoal = Literal["PASS", "GRADE_C", "GRADE_B", "GRADE_A"]
 AdviceSource = Literal["cache", "gemini", "fallback"]
+VALID_GPA4_LEVELS = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)
 
 
 class ShapFactorResponse(BaseModel):
@@ -402,6 +403,170 @@ class CourseAdviseAIResponse(BaseModel):
     source: AdviceSource
     model_name: str | None = None
     cached_at: datetime | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ==========================================
+# Graduation What-If Simulation & Recommendation Schemas
+# ==========================================
+
+
+def _validate_standard_gpa4_level(value: float, field_name: str) -> float:
+    """Validate that GPA4 target lies on standard university 0.5-step grade points."""
+    rounded = round(float(value), 2)
+    if rounded not in VALID_GPA4_LEVELS:
+        raise ValueError(
+            f"{field_name} must be one of standard GPA4 values: 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0"
+        )
+    return rounded
+
+
+class WhatIfCourseImprovementInput(BaseModel):
+    """Client input specifying a completed course to improve and simulated GPA4 target."""
+    course_code: str = Field(..., min_length=1, max_length=20, examples=["CO1007"])
+    new_gpa4: float = Field(..., ge=1.0, le=4.0, examples=[3.5])
+
+    @field_validator("course_code")
+    @classmethod
+    def _clean_course_code(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("course_code must not be blank")
+        return cleaned
+
+    @field_validator("new_gpa4")
+    @classmethod
+    def _validate_new_gpa4(cls, value: float) -> float:
+        return _validate_standard_gpa4_level(value, "new_gpa4")
+
+
+class StudentWhatIfSimulateRequest(BaseModel):
+    """Request payload for running a Graduation What-If simulation."""
+    student_id: str = Field(..., min_length=1, max_length=50, examples=["2252401"])
+    target_degree_gpa: float = Field(..., ge=2.0, le=4.0, examples=[3.2])
+    remaining_semesters: int = Field(..., ge=1, le=12, examples=[2])
+    course_improvements: list[WhatIfCourseImprovementInput] = Field(default_factory=list)
+    expected_remaining_gpa: float | None = Field(default=None, ge=0.0, le=4.0)
+
+
+class StudentWhatIfRecommendRequest(BaseModel):
+    """Request payload for Goal-Seeking optimal retake recommendation."""
+    student_id: str = Field(..., min_length=1, max_length=50, examples=["2252401"])
+    target_degree_gpa: float = Field(..., ge=2.0, le=4.0, examples=[3.2])
+    remaining_semesters: int = Field(..., ge=1, le=12, examples=[2])
+    desired_max_remaining_gpa: float | None = Field(default=None, ge=0.0, le=4.0)
+    assumed_retake_target_gpa4: float = Field(default=3.5, ge=1.0, le=4.0)
+    include_all_completed: bool = Field(default=False)
+
+    @field_validator("assumed_retake_target_gpa4")
+    @classmethod
+    def _validate_assumed_target_gpa4(cls, value: float) -> float:
+        return _validate_standard_gpa4_level(value, "assumed_retake_target_gpa4")
+
+
+class WhatIfCompletedCourseItem(BaseModel):
+    """Completed graded course eligible for What-If display and retake selection."""
+    course_code: str
+    course_name: str | None = None
+    credits: int
+    old_gpa4: float
+    letter_grade: str | None = None
+    block_id: str | None = None
+    block_name_vi: str | None = None
+    recommended_semester: float | None = None
+    is_improvable: bool
+    max_direct_cpa_gain: float
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SpilloverDetailResponse(BaseModel):
+    """Enriched course spillover effect item."""
+    course_code: str
+    course_name: str | None = None
+    credits: float
+    block_id: str | None = None
+    block_name_vi: str | None = None
+    recommended_semester: float | None = None
+    trigger_type: str
+    source_courses: list[str] = Field(default_factory=list)
+    source_course_names: list[str] = Field(default_factory=list)
+    weight_used: float
+    baseline_gpa4: float
+    gpa_delta: float
+    projected_course_gpa: float
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StudentWhatIfSimulateResponse(BaseModel):
+    """Enriched Graduation What-If simulation output."""
+    student_id: str
+    inference_time_ms: float
+    current_cpa: float
+    cpa_after_retake: float
+    delta_cpa: float
+    direct_cpa_delta: float
+    spillover_cpa_delta: float
+    projected_graduation_cpa: float
+    max_achievable_cpa: float
+    remaining_new_credits: float
+    improve_credits: float
+    total_credits_to_take: float
+    credits_per_semester: float
+    required_gpa_remaining: float
+    feasibility_status: str
+    total_retake_credits: float
+    retake_ratio: float
+    exceeds_credit_cap: bool
+    exceeds_retake_cap: bool
+    spillover_details: list[SpilloverDetailResponse] = Field(default_factory=list)
+    ml_assessment: dict[str, Any] | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StudentWhatIfContextResponse(BaseModel):
+    """Live graduation What-If context, eligible courses, and optional baseline simulation."""
+    student_id: str
+    is_eligible: bool
+    ineligible_reason: str | None = None
+    current_cpa: float
+    accumulated_graded_credits: float
+    total_passed_credits: float
+    curriculum_total_credits: float
+    remaining_new_credits: float
+    past_retake_credits: float
+    is_graduated: bool
+    estimated_remaining_semesters: int
+    completed_courses: list[WhatIfCompletedCourseItem] = Field(default_factory=list)
+    uncompleted_courses_count: int
+    baseline_simulation: StudentWhatIfSimulateResponse | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RecommendedWhatIfCourseItem(BaseModel):
+    """Recommended retake course enriched with course and knowledge block names."""
+    course_code: str
+    course_name: str | None = None
+    credits: float
+    old_gpa4: float
+    new_gpa4: float
+    block_id: str | None = None
+    block_name_vi: str | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StudentWhatIfRecommendResponse(BaseModel):
+    """Goal-seeking retake recommendation output with enriched simulation details."""
+    student_id: str
+    inference_time_ms: float
+    desired_max_remaining_gpa: float
+    selected_courses: list[RecommendedWhatIfCourseItem] = Field(default_factory=list)
+    simulation: StudentWhatIfSimulateResponse
 
     model_config = ConfigDict(from_attributes=True)
 

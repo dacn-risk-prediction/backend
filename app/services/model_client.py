@@ -195,5 +195,29 @@ class ModelServiceClient:
             not_found_detail=f"Class '{class_id}' not found in enrollment records.",
         )
 
+    async def simulate_graduation_what_if(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Call POST /predict/student/what-if on Model Service."""
+        return await self._post_json(
+            "/predict/student/what-if",
+            payload,
+            timeout=10.0,
+            not_found_detail="Student graduation What-If context not found in model records.",
+        )
+
+    async def recommend_graduation_what_if(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Call POST /predict/student/what-if/recommend on Model Service."""
+        return await self._post_json(
+            "/predict/student/what-if/recommend",
+            payload,
+            timeout=10.0,
+            not_found_detail="Student graduation What-If recommendation context not found in model records.",
+        )
+
 
 model_client = ModelServiceClient()

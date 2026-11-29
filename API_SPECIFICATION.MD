@@ -16,6 +16,7 @@
 4. [Endpoint Reference by Module](#4-endpoint-reference-by-module)
    - [Authentication](#authentication)
    - [Users](#users)
+   - [Admins](#admins)
    - [Students](#students)
    - [Lecturers](#lecturers)
    - [Courses &amp; Prerequisites](#courses--prerequisites)
@@ -51,8 +52,11 @@ The system utilizes **JWT (JSON Web Token)** authentication with token separatio
 
 | Token Type              | Lifespan             | Recommended Storage                     | Purpose                                                  |
 | ----------------------- | -------------------- | --------------------------------------- | -------------------------------------------------------- |
-| **Access Token**  | Short-lived (60 min) | Memory / State / Cookie                 | Sent in `Authorization` header for protected endpoints |
+| **Access Token**  | Short-lived (30 min) | Memory / State / Cookie                 | Sent in `Authorization` header for protected endpoints |
 | **Refresh Token** | Long-lived (7 days)  | `localStorage` or `HttpOnly Cookie` | Used to obtain a fresh access token without re-login     |
+
+> [!IMPORTANT]
+> **Allowlist RBAC**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, and `GET /health` are public. Every endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
 
 ### Authorization Header
 
@@ -85,10 +89,12 @@ Authorization: Bearer <access_token>
 | **`404 Not Found`**             | Resource Missing  | Entity with requested ID does not exist                         |
 | **`409 Conflict`**              | Duplicate Key     | Email, user code, or unique identifier already exists           |
 | **`422 Unprocessable Content`** | Validation Error  | Pydantic schema validation failed (wrong types, missing fields) |
+| **`429 Too Many Requests`**     | Rate Limited      | Sliding-window rate limit exceeded (Login, Refresh, AI Refresh) |
+| **`503 Service Unavailable`**     | Upstream Down     | AI Model Service (`:8001`) is unreachable or timed out          |
 
 ### Error Response Schemas
 
-#### Standard Business Error (`400`, `401`, `403`, `404`, `409`)
+#### Standard Business Error (`400`, `401`, `403`, `404`, `409`, `429`)
 
 ```json
 {
@@ -147,7 +153,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "token_type": "bearer"
   }
   ```
-- **Error Codes**: `401 Unauthorized` (incorrect credentials), `422 Unprocessable Content` (invalid email/missing body).
+- **Error Codes**: `401 Unauthorized` (incorrect credentials), `422 Unprocessable Content` (invalid email/missing body), `429 Too Many Requests` (rate limit: 10 requests / 60s per IP).
 
 ---
 
@@ -169,7 +175,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "token_type": "bearer"
   }
   ```
-- **Error Codes**: `401 Unauthorized` (expired or invalid refresh token).
+- **Error Codes**: `401 Unauthorized` (expired or invalid refresh token), `429 Too Many Requests` (rate limit: 20 requests / 60s per IP).
 
 ---
 
@@ -196,7 +202,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. List Users
 
 - **Endpoint**: `GET /api/v1/users/`
-- **Auth Required**: No
+- **Auth Required**: Yes (`Admin` only)
 - **Query Parameters**:
   - `skip` (*integer*, default: `0`): Offset.
   - `limit` (*integer*, default: `100`): Maximum count.
@@ -209,7 +215,8 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Create User Account
 
 - **Endpoint**: `POST /api/v1/users/`
-- **Auth Required**: No
+- **Auth Required**: Yes (`Admin` only)
+- **Validation Rules**: `role` must be `'student' | 'lecturer' | 'admin'`; `email` is normalized to lowercase; `password` must be `6..72` UTF-8 bytes (`bcrypt` limit).
 - **Request Body**:
   ```json
   {
@@ -222,22 +229,25 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   }
   ```
 - **Response (`201 Created`)**: `UserResponse`
-- **Error Codes**: `409 Conflict` (user_code or email already exists).
+- **Error Codes**: `403 Forbidden` (non-admin), `409 Conflict` (user_code or email already exists).
 
 ---
 
 #### 4. Get User by ID
 
 - **Endpoint**: `GET /api/v1/users/{user_id}`
+- **Auth Required**: Yes (`Admin` or self `current_user.id == user_id`)
 - **Path Parameters**: `user_id` (*UUID string*)
 - **Response (`200 OK`)**: `UserResponse`
-- **Error Codes**: `404 Not Found`
+- **Error Codes**: `403 Forbidden`, `404 Not Found`
 
 ---
 
 #### 5. Update User Profile
 
 - **Endpoint**: `PUT /api/v1/users/{user_id}`
+- **Auth Required**: Yes (`Admin` or self `current_user.id == user_id`)
+- **Authorization Rules**: Non-admins cannot change `role` or `email` (`403 Forbidden`). Admins cannot downgrade their own `role` (`400 Bad Request`). Duplicate normalized `email` returns `409 Conflict`.
 - **Path Parameters**: `user_id` (*UUID string*)
 - **Request Body** (all fields optional):
   ```json
@@ -256,8 +266,83 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 6. Delete User Account
 
 - **Endpoint**: `DELETE /api/v1/users/{user_id}`
+- **Auth Required**: Yes (`Admin` only; admins cannot delete their own account → `400 Bad Request`)
 - **Path Parameters**: `user_id` (*UUID string*)
 - **Response (`204 No Content`)**: Empty response body
+
+---
+
+### Admins
+
+#### 1. Get System-Wide Statistics (Admin Dashboard)
+
+- **Endpoint**: `GET /api/v1/admins/stats`
+- **Auth Required**: Yes (`Admin` only)
+- **Description**: Returns exact SQL `COUNT(*)` totals across core entities without pagination truncation.
+- **Response (`200 OK`)**: `AdminSystemStatsResponse`
+  ```json
+  {
+    "users_count": 12450,
+    "students_count": 11051,
+    "lecturers_count": 180,
+    "admins_count": 5,
+    "courses_count": 210,
+    "active_classes_count": 340,
+    "semesters_count": 16,
+    "curriculums_count": 12,
+    "active_semester_code": "HK261"
+  }
+  ```
+
+---
+
+#### 2. List Administrators
+
+- **Endpoint**: `GET /api/v1/admins/`
+- **Auth Required**: Yes (`Admin` only)
+- **Query Parameters**: `skip` (`0`), `limit` (`100`), `department` (*string*, optional), `search` (*string*, optional)
+- **Response (`200 OK`)**: Array of `AdminResponse`.
+
+---
+
+#### 3. Create Administrator
+
+- **Endpoint**: `POST /api/v1/admins/`
+- **Auth Required**: Yes (`Admin` only)
+- **Request Body**:
+  ```json
+  {
+    "admin_id": "AD001",
+    "department": "Phong Dao Tao",
+    "user_id": "123e4567-e89b-12d3-a456-426614174000"
+  }
+  ```
+- **Response (`201 Created`)**: `AdminResponse`
+
+---
+
+#### 4. Get Administrator Details
+
+- **Endpoint**: `GET /api/v1/admins/{admin_id}`
+- **Auth Required**: Yes (`Admin` only)
+- **Response (`200 OK`)**: `AdminDetailResponse` (includes nested `user`).
+
+---
+
+#### 5. Update Administrator
+
+- **Endpoint**: `PUT /api/v1/admins/{admin_id}`
+- **Auth Required**: Yes (`Admin` only)
+- **Request Body** (optional fields): `department`, `user_id`
+- **Response (`200 OK`)**: `AdminResponse`
+
+---
+
+#### 6. Delete Administrator
+
+- **Endpoint**: `DELETE /api/v1/admins/{admin_id}`
+- **Auth Required**: Yes (`Admin` only; admins cannot delete their own admin profile → `400 Bad Request`)
+- **Response (`204 No Content`)**
 
 ---
 
@@ -266,6 +351,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Students
 
 - **Endpoint**: `GET /api/v1/students/`
+- **Auth Required**: Yes (`Admin` only)
 - **Query Parameters**:
   - `skip`, `limit`
   - `cohort` (*string*, optional): e.g. `K26`, `2022`
@@ -292,6 +378,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Create Student Record
 
 - **Endpoint**: `POST /api/v1/students/`
+- **Auth Required**: Yes (`Admin` only)
 - **Request Body**:
   ```json
   {
@@ -312,6 +399,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Get Student Details (with Linked User Profile)
 
 - **Endpoint**: `GET /api/v1/students/{student_id}`
+- **Auth Required**: Yes (`Admin`, student self, or `Lecturer` teaching this student)
 - **Path Parameters**: `student_id` (*string*)
 - **Response (`200 OK`)**:
   ```json
@@ -340,9 +428,9 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 4. Get Student Academic Summary & Semester GPA History
 
 - **Endpoint**: `GET /api/v1/students/{student_id}/summary`
-- **Auth Required**: No
+- **Auth Required**: Yes (`Admin`, student self, or `Lecturer` teaching this student)
 - **Path Parameters**: `student_id` (*string*)
-- **Description**: Returns the student's overall Cumulative GPA (weighted average of passed courses with numeric grades), total degree credits accumulated (including exempted courses such as `LA1003`..`LA1009` with `final_score = 12.0`), total attempted credits, and chronological term GPA breakdown for each semester studied.
+- **Description**: Returns the student's overall Cumulative GPA (deduplicated per `course_code`, keeping highest GPA on retaken/improved courses, excluding `dropped`/`withdrawn`), total degree credits accumulated (including exempted courses such as `LA1003`..`LA1009` with `final_score = 12.0`), total attempted credits, and chronological term GPA breakdown for each semester studied.
 
 > [!NOTE]
 > **Exempted Courses (`final_score = 12.0`)**: In university business rules, English exemption courses grant full academic credits towards graduation (`total_passed_credits`), but are excluded from the denominator in GPA weighted calculations to preserve numeric scale integrity.
@@ -377,14 +465,14 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     ]
   }
   ```
-- **Error Codes**: `404 Not Found` (student with ID does not exist).
+- **Error Codes**: `403 Forbidden`, `404 Not Found` (student with ID does not exist).
 
 ---
 
 #### 5. Get Enrolled Courses in Current Active Semester
 
 - **Endpoint**: `GET /api/v1/students/{student_id}/current`
-- **Auth Required**: No
+- **Auth Required**: Yes (`Admin`, student self, or `Lecturer` teaching this student)
 - **Path Parameters**: `student_id` (*string*)
 - **Description**: Returns all courses registered by the student in the current active academic term (dynamically resolved from active semester, currently `HK261`), including class code, section group, credit weight, and lecturer details.
 - **Response (`200 OK`)**:
@@ -415,6 +503,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   ]
   ```
 - **Error Codes**:
+  - `403 Forbidden`: Insufficient permissions.
   - `404 Not Found`:
     - Student does not exist: `{"detail": "Student '2617037' not found"}`
     - Student already graduated: `{"detail": "Student '1316593' has already graduated and has no registered classes in semester HK261"}`
@@ -425,6 +514,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 6. Update Student Record
 
 - **Endpoint**: `PUT /api/v1/students/{student_id}`
+- **Auth Required**: Yes (`Admin` only)
 - **Request Body** (all fields optional):
   ```json
   {
@@ -444,6 +534,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 7. Delete Student Record
 
 - **Endpoint**: `DELETE /api/v1/students/{student_id}`
+- **Auth Required**: Yes (`Admin` only)
 - **Response (`204 No Content`)**
 
 ---
@@ -453,6 +544,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Lecturers
 
 - **Endpoint**: `GET /api/v1/lecturers/`
+- **Auth Required**: Yes (`Admin` only)
 - **Query Parameters**:
   - `skip`, `limit`
   - `department` (*string*, optional): Filter by department name
@@ -464,6 +556,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Create Lecturer Record
 
 - **Endpoint**: `POST /api/v1/lecturers/`
+- **Auth Required**: Yes (`Admin` only)
 - **Request Body**:
   ```json
   {
@@ -479,14 +572,15 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Get Lecturer Details (with Linked User Profile)
 
 - **Endpoint**: `GET /api/v1/lecturers/{lecturer_id}`
+- **Auth Required**: Yes (`Admin` or self `lecturer_id == current_user.user_code`)
 - **Response (`200 OK`)**: `LecturerDetailResponse` (includes nested `user` object).
 
 ---
 
 #### 4. Get Classes Taught by Lecturer in Current Active Semester
 
-- **Endpoint**: `GET /api/v1/lecturers/{lecturer_id}/current` (Alias: `GET /api/v1/lecturers/{lecturer_id}/classes/current`)
-- **Auth Required**: No
+- **Endpoint**: `GET /api/v1/lecturers/{lecturer_id}/current`
+- **Auth Required**: Yes (`Admin` or self `lecturer_id == current_user.user_code`)
 - **Path Parameters**: `lecturer_id` (*string*)
 - **Description**: Returns all academic classes assigned to this lecturer for the currently active semester (dynamically resolved from `semesters.is_active = true`, e.g. `HK261`), including course details and enrolled student count.
 - **Response (`200 OK`)**:
@@ -517,6 +611,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   ]
   ```
 - **Error Codes**:
+  - `403 Forbidden`: Lecturer accessing another lecturer's classes, or student role.
   - `404 Not Found`: Lecturer with ID does not exist (`{"detail": "Lecturer 'GV9999' not found"}`).
 
 ---
@@ -524,6 +619,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 5. Update Lecturer
 
 - **Endpoint**: `PUT /api/v1/lecturers/{lecturer_id}`
+- **Auth Required**: Yes (`Admin` or self; non-admin lecturers cannot reassign `user_id` → `403 Forbidden`)
 - **Request Body**: `departments`, `user_id`
 - **Response (`200 OK`)**: `LecturerResponse`
 
@@ -532,6 +628,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 6. Delete Lecturer
 
 - **Endpoint**: `DELETE /api/v1/lecturers/{lecturer_id}`
+- **Auth Required**: Yes (`Admin` only)
 - **Response (`204 No Content`)**
 
 ---
@@ -541,6 +638,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Courses
 
 - **Endpoint**: `GET /api/v1/courses/`
+- **Auth Required**: Yes (Any authenticated user)
 - **Query Parameters**: `skip`, `limit`, `search`
 - **Response (`200 OK`)**:
   ```json
@@ -558,6 +656,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Create Course
 
 - **Endpoint**: `POST /api/v1/courses/`
+- **Auth Required**: Yes (Admin only)
 - **Request Body**:
   ```json
   {
@@ -573,6 +672,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Get Course with Prerequisites & Assessment Weights
 
 - **Endpoint**: `GET /api/v1/courses/{course_code}`
+- **Auth Required**: Yes (Any authenticated user)
 - **Response (`200 OK`)**:
   ```json
   {
@@ -604,6 +704,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 4. Update Course
 
 - **Endpoint**: `PUT /api/v1/courses/{course_code}`
+- **Auth Required**: Yes (Admin only)
 - **Request Body**: `course_name`, `credits`
 - **Response (`200 OK`)**: `CourseResponse`
 
@@ -612,6 +713,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 5. Delete Course
 
 - **Endpoint**: `DELETE /api/v1/courses/{course_code}`
+- **Auth Required**: Yes (Admin only)
 - **Response (`204 No Content`)**
 
 ---
@@ -619,6 +721,10 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 6. Add Prerequisite Relation
 
 - **Endpoint**: `POST /api/v1/courses/{course_code}/prerequisites`
+- **Auth Required**: Yes (Admin only)
+- **Business Rules & Error Codes**:
+  - `400 Bad Request`: Self-prerequisite (`course_code == related_course_code`) or URL/body `course_code` mismatch.
+  - `409 Conflict`: Duplicate prerequisite relation already exists.
 - **Request Body**:
   ```json
   {
@@ -634,6 +740,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 7. Delete Prerequisite Relation
 
 - **Endpoint**: `DELETE /api/v1/courses/prerequisites/{prerequisite_id}`
+- **Auth Required**: Yes (Admin only)
 - **Path Parameters**: `prerequisite_id` (*integer*)
 - **Response (`204 No Content`)**
 
@@ -642,6 +749,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 8. Get Course Assessment Weights
 
 - **Endpoint**: `GET /api/v1/courses/{course_code}/assessment`
+- **Auth Required**: Yes (Any authenticated user)
 - **Path Parameters**: `course_code` (*string*, e.g. `CO2003`)
 - **Description**: Returns the percentage breakdown of assessment components (quiz, lab, btl, giua_ky, cuoi_ky) and the course category.
 - **Response (`200 OK`)**:
@@ -665,6 +773,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Curriculums
 
 - **Endpoint**: `GET /api/v1/curriculums/`
+- **Auth Required**: Yes (Any authenticated user)
 - **Query Parameters**:
   - `cohort` (*string*, optional): Filter by cohort (e.g. `K20`, `K21`)
   - `major_code` (*string*, optional): Filter by major code (e.g. `7480201`)
@@ -692,6 +801,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Get Curriculum Details & Knowledge Blocks
 
 - **Endpoint**: `GET /api/v1/curriculums/{curriculum_id}`
+- **Auth Required**: Yes (Any authenticated user)
 - **Path Parameters**: `curriculum_id` (*string*, e.g. `KHMT_K20`)
 - **Description**: Returns curriculum master data along with the grouped knowledge blocks and mapped course structures.
 - **Response (`200 OK`)**:
@@ -738,15 +848,17 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Get Curriculum Course Structures
 
 - **Endpoint**: `GET /api/v1/curriculums/{curriculum_id}/structures`
+- **Auth Required**: Yes (Any authenticated user)
 - **Path Parameters**: `curriculum_id` (*string*)
 - **Description**: Returns all mapped course allocations in the curriculum, including recommended semester, compulsory/elective designation (`BB`/`TC`), credits, and knowledge block metadata.
-- **Response (`200 OK`)**: Array of `ProgramStructureDetailResponse`.
+- **Response (`200 OK`)**: Array of `CurriculumStructureItem` (includes `knowledge_block` without nested `curriculum`).
 
 ---
 
 #### 4. List Knowledge Blocks
 
 - **Endpoint**: `GET /api/v1/curriculums/knowledge-blocks`
+- **Auth Required**: Yes (Any authenticated user)
 - **Query Parameters**:
   - `category` (*string*, optional): Filter by category (e.g. `General`, `Core`, `Specialized`)
   - `skip` (*integer*, optional, default: `0`)
@@ -782,6 +894,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Semesters
 
 - **Endpoint**: `GET /api/v1/semesters/`
+- **Auth Required**: Yes (Any authenticated user)
 - **Query Parameters**:
   - `skip`, `limit`
   - `academic_year` (*string*, optional): e.g. `2023-2024`
@@ -793,13 +906,15 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
       "semester_code": "HK261",
       "academic_year": "2026-2027",
       "term": 1,
-      "is_active": true
+      "is_active": true,
+      "withdraw_deadline": null
     },
     {
       "semester_code": "HK253",
       "academic_year": "2025-2026",
       "term": 3,
-      "is_active": false
+      "is_active": false,
+      "withdraw_deadline": null
     }
   ]
   ```
@@ -809,14 +924,15 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Get Current Active Semester
 
 - **Endpoint**: `GET /api/v1/semesters/active`
-- **Auth Required**: No
+- **Auth Required**: Yes (Any authenticated user)
 - **Response (`200 OK`)**:
   ```json
   {
     "semester_code": "HK261",
     "academic_year": "2026-2027",
     "term": 1,
-    "is_active": true
+    "is_active": true,
+    "withdraw_deadline": null
   }
   ```
 - **Error Codes**: `404 Not Found` (when no active semester is configured).
@@ -826,14 +942,18 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Create Semester
 
 - **Endpoint**: `POST /api/v1/semesters/`
-- **Request Body**:
+- **Auth Required**: Yes (Admin only)
+- **Request Body** (`is_active` and `withdraw_deadline` optional):
   ```json
   {
     "semester_code": "HK231",
     "academic_year": "2023-2024",
-    "term": 1
+    "term": 1,
+    "is_active": false,
+    "withdraw_deadline": null
   }
   ```
+- **Notes**: Setting `"is_active": true` atomically deactivates all other active semesters.
 - **Response (`201 Created`)**: `SemesterResponse`
 
 ---
@@ -841,6 +961,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 4. Get Semester by Code
 
 - **Endpoint**: `GET /api/v1/semesters/{semester_code}`
+- **Auth Required**: Yes (Any authenticated user)
 - **Response (`200 OK`)**: `SemesterResponse`
 
 ---
@@ -848,7 +969,8 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 5. Update Semester
 
 - **Endpoint**: `PUT /api/v1/semesters/{semester_code}`
-- **Request Body** (optional fields): `academic_year`, `term`, `is_active`
+- **Auth Required**: Yes (Admin only)
+- **Request Body** (optional fields): `academic_year`, `term`, `is_active`, `withdraw_deadline` (setting `"is_active": true` atomically deactivates other semesters)
 - **Response (`200 OK`)**: `SemesterResponse`
 
 ---
@@ -856,6 +978,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 6. Delete Semester
 
 - **Endpoint**: `DELETE /api/v1/semesters/{semester_code}`
+- **Auth Required**: Yes (Admin only)
 - **Response (`204 No Content`)**
 
 ---
@@ -865,6 +988,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Classes
 
 - **Endpoint**: `GET /api/v1/classes/`
+- **Auth Required**: Yes (Any authenticated user)
 - **Query Parameters**:
   - `skip`, `limit`
   - `course_code` (*string*, optional)
@@ -878,6 +1002,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Create Class
 
 - **Endpoint**: `POST /api/v1/classes/`
+- **Auth Required**: Yes (Admin only)
 - **Request Body**:
   ```json
   {
@@ -895,6 +1020,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Get Class Details (with Course, Semester, & Lecturer)
 
 - **Endpoint**: `GET /api/v1/classes/{class_id}`
+- **Auth Required**: Yes (Any authenticated user)
 - **Response (`200 OK`)**:
   ```json
   {
@@ -926,6 +1052,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 4. Update Class
 
 - **Endpoint**: `PUT /api/v1/classes/{class_id}`
+- **Auth Required**: Yes (Admin only)
 - **Request Body**: `class_group`, `course_code`, `semester_code`, `lecturer_id`
 - **Response (`200 OK`)**: `AcademicClassResponse`
 
@@ -934,6 +1061,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 5. Delete Class
 
 - **Endpoint**: `DELETE /api/v1/classes/{class_id}`
+- **Auth Required**: Yes (Admin only)
 - **Response (`204 No Content`)**
 
 ---
@@ -943,6 +1071,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. List Enrollments
 
 - **Endpoint**: `GET /api/v1/enrollments/`
+- **Auth Required**: Yes (Admin only)
 - **Query Parameters**:
   - `skip`, `limit`
   - `student_id` (*string*, optional)
@@ -957,6 +1086,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 2. Register Student into Class
 
 - **Endpoint**: `POST /api/v1/enrollments/`
+- **Auth Required**: Yes (Admin only)
 - **Request Body**:
   ```json
   {
@@ -975,6 +1105,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Get Student Transcript / Enrollments
 
 - **Endpoint**: `GET /api/v1/enrollments/students/{student_id}`
+- **Auth Required**: Yes (Admin, student self, or Lecturer teaching this student)
 - **Query Parameters**: `semester_code` (optional), `skip`, `limit`
 - **Response (`200 OK`)**: Array of all enrollment & grade records for this student.
 
@@ -983,14 +1114,26 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 4. Get Class Grade Roster
 
 - **Endpoint**: `GET /api/v1/enrollments/classes/{class_id}`
+- **Auth Required**: Yes (Admin, or Lecturer assigned to this class)
 - **Query Parameters**: `skip`, `limit`
 - **Response (`200 OK`)**: Array of all student grade entries in this class.
 
 ---
 
-#### 5. Update Grades and Status
+#### 5. Get Enrollment Record by ID
+
+- **Endpoint**: `GET /api/v1/enrollments/{enrollment_id}`
+- **Auth Required**: Yes (Admin, owning student, or Lecturer assigned to the class)
+- **Path Parameters**: `enrollment_id` (*UUID string*)
+- **Response (`200 OK`)**: `EnrollmentResponse`
+- **Error Codes**: `403 Forbidden`, `404 Not Found`
+
+---
+
+#### 6. Update Grades and Status
 
 - **Endpoint**: `PUT /api/v1/enrollments/{enrollment_id}`
+- **Auth Required**: Yes (Admin only)
 - **Path Parameters**: `enrollment_id` (*UUID string*)
 - **Request Body** (all fields optional):
   ```json
@@ -1013,25 +1156,11 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 ---
 
-#### 6. Delete Enrollment Record
+#### 7. Delete Enrollment Record
 
 - **Endpoint**: `DELETE /api/v1/enrollments/{enrollment_id}`
+- **Auth Required**: Yes (Admin only)
 - **Response (`204 No Content`)**
-
----
-
-### System Health
-
-#### Health Check
-
-- **Endpoint**: `GET /health`
-- **Auth Required**: No
-- **Response (`200 OK`)**:
-  ```json
-  {
-    "status": "ok"
-  }
-  ```
 
 ---
 
@@ -1040,7 +1169,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 1. Check AI Model Service Health
 
 - **Endpoint**: `GET /api/v1/predictions/health`
-- **Auth Required**: No
+- **Auth Required**: Yes (Admin only)
 - **Response (`200 OK`)**:
   ```json
   {
@@ -1065,7 +1194,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 - **Endpoint**: `GET /api/v1/predictions/students/{student_id}`
 - **Alternative POST**: `POST /api/v1/predictions/student` with body `{"student_id": "2100512", "semester_code": "HK261"}`
-- **Auth Required**: Yes (`student` can only access own MSSV; `lecturer` / `admin` can access any student)
+- **Auth Required**: Yes (`student` can only access own MSSV; `lecturer` teaching this student or `admin`)
 - **Query Parameters**:
   - `semester_code` (*string*, optional): Defaults to currently active semester (e.g. `HK261`)
 - **Response (`200 OK`)**: `StudentPredictionResponse`
@@ -1122,7 +1251,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 3. Predict Single Course Outcome
 
 - **Endpoint**: `POST /api/v1/predictions/course`
-- **Auth Required**: Yes (`student` own ID or `lecturer` / `admin`)
+- **Auth Required**: Yes (`student` own ID; `lecturer` teaching this student; or `admin`)
 - **Request Body**:
   ```json
   {
@@ -1255,7 +1384,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 5. Course Counterfactual Recourse & 13-Scenario Advice
 
 - **Endpoint**: `POST /api/v1/predictions/course/counterfactual`
-- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` / `ROLE_ADMIN`)
+- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
 - **Request Body**: `PredictCourseCounterfactualRequest`
   ```json
   {
@@ -1276,9 +1405,10 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 #### 6. On-Demand Grounded Natural-Language AI Advice (`advise-ai`)
 
 - **Endpoint**: `POST /api/v1/predictions/course/advise-ai`
-- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` / `ROLE_ADMIN`)
+- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
 - **Request Body**: `CourseAdviseAIRequest` (extends counterfactual payload with optional `"force_refresh": false`)
-- **Description**: Computes ground-truth counterfactual recourse from `:8001`, checks the `ai_advice_cache` table by SHA-256 input state hash, strips all PII before calling Gemini Interactions API (`gemini-3.5-flash-lite` with `thinking_level="minimal"` by default), and falls back safely to deterministic recommendations on missing API key, `429`, or timeout (`HTTP 200` with `source: "fallback"`).
+- **Description**: Computes ground-truth counterfactual recourse from `:8001`, checks the `ai_advice_cache` table by SHA-256 input state hash, strips all PII before calling Gemini Interactions API (`gemini-3.5-flash-lite` with `thinking_level="minimal"` by default), and falls back safely to deterministic recommendations on missing API key, upstream `429`, or timeout (`HTTP 200` with `source: "fallback"`).
+- **Rate Limit**: When `force_refresh: true`, limited to **3 requests per 300 seconds per user** (`429 Too Many Requests` when exceeded).
 - **Response (`200 OK`)**: `CourseAdviseAIResponse`
   ```json
   {
@@ -1293,6 +1423,61 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "cached_at": "2026-11-25T09:50:00Z"
   }
   ```
+- **Error Codes**: `403 Forbidden`, `404 Not Found`, `429 Too Many Requests` (rate limit on `force_refresh: true`), `503 Service Unavailable`.
+
+---
+
+#### 7. Get Graduation What-If Context
+
+- **Endpoint**: `GET /api/v1/predictions/students/{student_id}/what-if/context`
+- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
+- **Path Parameters**: `student_id` (*string*, e.g. `2252401`)
+- **Description**: Aggregates live transcript CPA (deduplicated per course and excluding `dropped`/`withdrawn`, ungraded `passed=None`, and exempted `final_score=12.0` from GPA/CPA while counting exempted credits in `total_passed_credits`), past retake credits, curriculum credit blocks, sorted improvable/completed courses, uncompleted course count, and optional baseline ML simulation (`course_improvements=[]`) if eligible.
+- **Response (`200 OK`)**: `StudentWhatIfContextResponse`
+  - Returns `is_eligible: false` with a Vietnamese `ineligible_reason` and `baseline_simulation: null` cleanly (without throwing `400`) if the student has already graduated (`CO4337` passed) or has `accumulated_graded_credits == 0`.
+- **Error Codes**: `403 Forbidden`, `404 Not Found` (`Student '<student_id>' not found`), `503 Service Unavailable`.
+
+---
+
+#### 8. Simulate Graduation Trajectory What-If
+
+- **Endpoint**: `POST /api/v1/predictions/student/what-if`
+- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
+- **Request Body**: `StudentWhatIfSimulateRequest`
+  ```json
+  {
+    "student_id": "2252401",
+    "target_degree_gpa": 3.2,
+    "remaining_semesters": 4,
+    "course_improvements": [
+      { "course_code": "CO1007", "new_gpa4": 3.5 }
+    ],
+    "expected_remaining_gpa": null
+  }
+  ```
+- **Notes**: Backend loads live `current_cpa`, `accumulated_graded_credits`, `block_completed_credits`, `past_retake_credits`, and `uncompleted_courses` directly from DB (never trusts client CPA/credits), validates each `course_code` (not duplicated, not exempted `12.0`, already passed with grade, and `new_gpa4 > old_gpa4`), calls `:8001/predict/student/what-if`, and enriches `spillover_details` with `course_name`, `block_name_vi`, and `source_course_names`.
+- **Response (`200 OK`)**: `StudentWhatIfSimulateResponse`
+- **Error Codes**: `400 Bad Request` (ineligible student, uncompleted/exempted/duplicate course, or `new_gpa4 <= old_gpa4`), `403 Forbidden`, `404 Not Found`, `422 Unprocessable Content`, `503 Service Unavailable`.
+
+---
+
+#### 9. Recommend Optimal Graduation Retake Plan (Goal-Seeking)
+
+- **Endpoint**: `POST /api/v1/predictions/student/what-if/recommend`
+- **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
+- **Request Body**: `StudentWhatIfRecommendRequest`
+  ```json
+  {
+    "student_id": "2252401",
+    "target_degree_gpa": 3.2,
+    "remaining_semesters": 4,
+    "desired_max_remaining_gpa": null,
+    "assumed_retake_target_gpa4": 3.5,
+    "include_all_completed": false
+  }
+  ```
+- **Response (`200 OK`)**: `StudentWhatIfRecommendResponse` (contains `desired_max_remaining_gpa`, DB-enriched `selected_courses`, and full enriched `simulation` with `spillover_details` + `ml_assessment`).
+- **Error Codes**: `400 Bad Request` (ineligible student), `403 Forbidden`, `404 Not Found`, `422 Unprocessable Content`, `503 Service Unavailable`.
 
 ---
 
@@ -1300,7 +1485,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 #### 1. Get Unread Notification Count
 - **Endpoint**: `GET /api/v1/advising/unread-count`
-- **Auth Required**: Yes (Student or Lecturer)
+- **Auth Required**: Yes (Student or Lecturer; `Admin` returns `0` without altering student/lecturer unread counts)
 - **Response (`200 OK`)**:
   ```json
   {
@@ -1310,9 +1495,51 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 ---
 
-#### 2. List Advising Sessions
+#### 2. List Cross-Session Advising Notifications
+- **Endpoint**: `GET /api/v1/advising/notifications`
+- **Auth Required**: Yes (Any authenticated user; returns empty counts for `Admin`)
+- **Query Parameters**:
+  - `direction` (*string*, optional, default: `"all"`): Filter notifications by `"all"`, `"received"`, or `"sent"`
+  - `limit` (*integer*, optional, default: `20`, max: `100`)
+  - `offset` (*integer*, optional, default: `0`)
+- **Response (`200 OK`)**: `AdvisingNotificationListResponse`
+  ```json
+  {
+    "items": [
+      {
+        "id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+        "session_id": "3a9cbc45-0811-4655-9486-0873774e3a7b",
+        "course_code": "CO1005",
+        "course_name": "Nhập môn Điện toán",
+        "semester_code": "HK261",
+        "student_id": "2028899",
+        "student_name": "Trần Quang Hiếu",
+        "lecturer_id": "GV00001",
+        "lecturer_name": "Ngô Quốc An",
+        "sender_id": "GV00001",
+        "sender_role": "lecturer",
+        "sender_name": "Ngô Quốc An",
+        "message_type": "NOTICE",
+        "content": "Em cần chú ý ôn tập kỹ phần bài tập lớn và lý thuyết giữa kỳ nhé.",
+        "is_read": false,
+        "read_at": null,
+        "created_at": "2026-11-19T14:30:00Z",
+        "direction": "received"
+      }
+    ],
+    "total": 12,
+    "unread_count": 2,
+    "received_count": 8,
+    "sent_count": 4,
+    "has_more": false
+  }
+  ```
+
+---
+
+#### 3. List Advising Sessions
 - **Endpoint**: `GET /api/v1/advising/sessions`
-- **Auth Required**: Yes (Returns sessions involving the authenticated user)
+- **Auth Required**: Yes (Returns sessions involving the authenticated user; Admin sees all)
 - **Response (`200 OK`)**: Array of `AdvisingSessionResponse`
   ```json
   [
@@ -1351,9 +1578,12 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 ---
 
-#### 3. Create or Retrieve Advising Session (get_or_create)
+#### 4. Create or Retrieve Advising Session (`get_or_create`)
 - **Endpoint**: `POST /api/v1/advising/sessions`
-- **Auth Required**: Yes (Student or Lecturer)
+- **Auth Required**: Yes (Student, Lecturer, or Admin)
+- **Notes**:
+  - When called by a `student`, `student_id` is always resolved from the authenticated token.
+  - The lecturer and student must share an active/recorded enrollment relationship for the class/course (`403 Forbidden` otherwise).
 - **Request Body**:
   ```json
   {
@@ -1369,19 +1599,48 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 ---
 
-#### 4. List Messages in Session (Auto-Marks Unread as Read)
+#### 5. Get Advising Session Details
+- **Endpoint**: `GET /api/v1/advising/sessions/{session_id}`
+- **Auth Required**: Yes (Session participant or Admin)
+- **Path Parameters**: `session_id` (*UUID string*)
+- **Response (`200 OK`)**: `AdvisingSessionResponse`
+
+---
+
+#### 6. List Messages in Session
 - **Endpoint**: `GET /api/v1/advising/sessions/{session_id}/messages`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Query Parameters**:
-  - `limit` (*integer*, optional, default: 50, max: 100)
-  - `offset` (*integer*, optional, default: 0)
+  - `mark_read` (*boolean*, optional, default: `false`): When `true`, marks incoming unread messages in this session as read (skipped for `Admin`).
+  - `limit` (*integer*, optional, default: `50`, max: `100`)
+  - `offset` (*integer*, optional, default: `0`)
 - **Response (`200 OK`)**: Array of `AdvisingMessageResponse`
 
 ---
 
-#### 5. Send Message / Notice inside Session
+#### 7. Mark Session Messages as Read
+- **Endpoint**: `POST /api/v1/advising/sessions/{session_id}/read`
+- **Auth Required**: Yes (Session participant; `Admin` returns `marked_count: 0` without mutating student/lecturer read state)
+- **Response (`200 OK`)**: `MarkReadResponse`
+  ```json
+  {
+    "marked_count": 2,
+    "unread_count": 0
+  }
+  ```
+
+---
+
+#### 8. Mark All Advising Messages as Read
+- **Endpoint**: `POST /api/v1/advising/read-all`
+- **Auth Required**: Yes (Student or Lecturer; `Admin` returns `marked_count: 0` without mutating student/lecturer read state)
+- **Response (`200 OK`)**: `MarkReadResponse`
+
+---
+
+#### 9. Send Message / Notice inside Session
 - **Endpoint**: `POST /api/v1/advising/sessions/{session_id}/messages`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Request Body**:
   ```json
   {
@@ -1394,16 +1653,16 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 ---
 
-#### 6. List Appointments in Session
+#### 10. List Appointments in Session
 - **Endpoint**: `GET /api/v1/advising/sessions/{session_id}/appointments`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Response (`200 OK`)**: Array of `AdvisingAppointmentResponse`
 
 ---
 
-#### 7. Create Appointment
+#### 11. Create Appointment
 - **Endpoint**: `POST /api/v1/advising/sessions/{session_id}/appointments`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Request Body**:
   ```json
   {
@@ -1414,13 +1673,13 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "notes": "Mang theo đề cương chi tiết"
   }
   ```
-- **Response (`201 Created`)**: `AdvisingAppointmentResponse`
+- **Response (`201 Created`)**: `AdvisingAppointmentResponse` (records `created_by_id` and `created_by_role`)
 
 ---
 
-#### 8. Update Appointment Status
+#### 12. Update Appointment Status
 - **Endpoint**: `PATCH /api/v1/advising/appointments/{appointment_id}/status`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Request Body**:
   ```json
   {
@@ -1428,19 +1687,23 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   }
   ```
 - **Response (`200 OK`)**: `AdvisingAppointmentResponse`
+- **State Machine & Error Codes**:
+  - `400 Bad Request`: Cannot revert an appointment back to `PENDING`.
+  - `403 Forbidden`: Appointment creator cannot self-confirm their own appointment (`CONFIRMED`); students can only transition to `CONFIRMED` or `CANCELLED`.
+  - `409 Conflict`: Invalid transition (already confirmed, already `CANCELLED` or `COMPLETED`, or trying to mark `COMPLETED` before `CONFIRMED`).
 
 ---
 
-#### 9. List Action Tasks in Session
+#### 13. List Action Tasks in Session
 - **Endpoint**: `GET /api/v1/advising/sessions/{session_id}/tasks`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Response (`200 OK`)**: Array of `AdvisingActionTaskResponse`
 
 ---
 
-#### 10. Assign Action Task
+#### 14. Assign Action Task
 - **Endpoint**: `POST /api/v1/advising/sessions/{session_id}/tasks`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Lecturer or Admin in session; students receive `403 Forbidden`)
 - **Request Body**:
   ```json
   {
@@ -1454,9 +1717,9 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 ---
 
-#### 11. Toggle Action Task Completion
+#### 15. Toggle Action Task Completion
 - **Endpoint**: `PATCH /api/v1/advising/tasks/{task_id}/toggle`
-- **Auth Required**: Yes (Session owner only)
+- **Auth Required**: Yes (Session participant or Admin)
 - **Request Body**:
   ```json
   {
@@ -1464,6 +1727,21 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   }
   ```
 - **Response (`200 OK`)**: `AdvisingActionTaskResponse`
+
+---
+
+### System Health
+
+#### Health Check
+
+- **Endpoint**: `GET /health`
+- **Auth Required**: No
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "status": "ok"
+  }
+  ```
 
 ---
 
@@ -1543,6 +1821,18 @@ export interface AdminCreatePayload {
 export interface AdminUpdatePayload {
   department?: string;
   user_id?: string | null;
+}
+
+export interface AdminSystemStats {
+  users_count: number;
+  students_count: number;
+  lecturers_count: number;
+  admins_count: number;
+  courses_count: number;
+  active_classes_count: number;
+  semesters_count: number;
+  curriculums_count: number;
+  active_semester_code: string | null;
 }
 
 // ==========================================
@@ -1738,13 +2028,17 @@ export interface ProgramStructure {
   prerequisites: string | null;
 }
 
+export interface CurriculumStructureItem extends ProgramStructure {
+  knowledge_block?: KnowledgeBlock | null;
+}
+
 export interface ProgramStructureDetail extends ProgramStructure {
   curriculum?: Curriculum | null;
   knowledge_block?: KnowledgeBlock | null;
 }
 
 export interface CurriculumDetail extends Curriculum {
-  structures: ProgramStructureDetail[];
+  structures: CurriculumStructureItem[];
 }
 
 export interface CurriculumCreatePayload {
@@ -2081,6 +2375,116 @@ export interface CourseAdviseAI {
   cached_at: string | null;
 }
 
+export interface WhatIfCourseImprovementPayload {
+  course_code: string;
+  new_gpa4: number; // 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0
+}
+
+export interface StudentWhatIfSimulatePayload {
+  student_id: string;
+  target_degree_gpa: number;
+  remaining_semesters: number;
+  course_improvements: WhatIfCourseImprovementPayload[];
+  expected_remaining_gpa?: number | null;
+}
+
+export interface StudentWhatIfRecommendPayload {
+  student_id: string;
+  target_degree_gpa: number;
+  remaining_semesters: number;
+  desired_max_remaining_gpa?: number | null;
+  assumed_retake_target_gpa4?: number;
+  include_all_completed?: boolean;
+}
+
+export interface WhatIfCompletedCourseItem {
+  course_code: string;
+  course_name: string | null;
+  credits: number;
+  old_gpa4: number;
+  letter_grade: string | null;
+  block_id: string | null;
+  block_name_vi: string | null;
+  recommended_semester: number | null;
+  is_improvable: boolean;
+  max_direct_cpa_gain: number;
+}
+
+export interface SpilloverDetail {
+  course_code: string;
+  course_name: string | null;
+  credits: number;
+  block_id: string | null;
+  block_name_vi: string | null;
+  recommended_semester: number | null;
+  trigger_type: string;
+  source_courses: string[];
+  source_course_names: string[];
+  weight_used: number;
+  baseline_gpa4: number;
+  gpa_delta: number;
+  projected_course_gpa: number;
+}
+
+export interface StudentWhatIfSimulation {
+  student_id: string;
+  inference_time_ms: number;
+  current_cpa: number;
+  cpa_after_retake: number;
+  delta_cpa: number;
+  direct_cpa_delta: number;
+  spillover_cpa_delta: number;
+  projected_graduation_cpa: number;
+  max_achievable_cpa: number;
+  remaining_new_credits: number;
+  improve_credits: number;
+  total_credits_to_take: number;
+  credits_per_semester: number;
+  required_gpa_remaining: number;
+  feasibility_status: string;
+  total_retake_credits: number;
+  retake_ratio: number;
+  exceeds_credit_cap: boolean;
+  exceeds_retake_cap: boolean;
+  spillover_details: SpilloverDetail[];
+  ml_assessment: Record<string, any> | null;
+}
+
+export interface StudentWhatIfContext {
+  student_id: string;
+  is_eligible: boolean;
+  ineligible_reason: string | null;
+  current_cpa: number;
+  accumulated_graded_credits: number;
+  total_passed_credits: number;
+  curriculum_total_credits: number;
+  remaining_new_credits: number;
+  past_retake_credits: number;
+  is_graduated: boolean;
+  estimated_remaining_semesters: number;
+  completed_courses: WhatIfCompletedCourseItem[];
+  uncompleted_courses_count: number;
+  baseline_simulation: StudentWhatIfSimulation | null;
+}
+
+export interface RecommendedWhatIfCourseItem {
+  course_code: string;
+  course_name: string | null;
+  credits: number;
+  old_gpa4: number;
+  new_gpa4: number;
+  block_id: string | null;
+  block_name_vi: string | null;
+}
+
+export interface StudentWhatIfRecommend {
+  student_id: string;
+  inference_time_ms: number;
+  desired_max_remaining_gpa: number;
+  selected_courses: RecommendedWhatIfCourseItem[];
+  simulation: StudentWhatIfSimulation;
+}
+
 // ==========================================
 // Academic Advising & Messaging Types
 // ==========================================
@@ -2144,6 +2548,8 @@ export interface AdvisingAppointment {
   student_id: string;
   lecturer_id: string;
   course_code: string;
+  created_by_id?: string | null;
+  created_by_role?: string | null;
   subject: string;
   time_slot: string;
   meeting_type: 'OFFICE' | 'ONLINE';
@@ -2185,6 +2591,43 @@ export interface AdvisingActionTaskCreatePayload {
 }
 
 export interface UnreadCountResponse {
+  unread_count: number;
+}
+
+export type AdvisingNotificationDirection = 'all' | 'received' | 'sent';
+
+export interface AdvisingNotificationItem {
+  id: string; // UUID
+  session_id: string; // UUID
+  course_code: string;
+  course_name?: string | null;
+  semester_code: string;
+  student_id: string;
+  student_name?: string | null;
+  lecturer_id: string;
+  lecturer_name?: string | null;
+  sender_id: string;
+  sender_role: string;
+  sender_name: string;
+  message_type: string;
+  content: string;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+  direction: 'received' | 'sent';
+}
+
+export interface AdvisingNotificationListResponse {
+  items: AdvisingNotificationItem[];
+  total: number;
+  unread_count: number;
+  received_count: number;
+  sent_count: number;
+  has_more: boolean;
+}
+
+export interface MarkReadResponse {
+  marked_count: number;
   unread_count: number;
 }
 ```
