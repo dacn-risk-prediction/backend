@@ -56,6 +56,14 @@ def test_login_refresh_and_token_confusion_prevention(
     assert refreshed.status_code == status.HTTP_200_OK
     assert refreshed.json()["access_token"]
 
+    # Swagger OAuth2 Authorize form-urlencoded login (username=email, password) also succeeds
+    form_res = client.post(
+        "/api/v1/auth/login",
+        data={"username": "student1@hcmut.edu.vn", "password": "Password123!"},
+    )
+    assert form_res.status_code == status.HTTP_200_OK
+    assert form_res.json()["access_token"]
+
 
 def test_current_admin_dependency_enforces_role(seeded_entities: dict[str, object]) -> None:
     admin_user = seeded_entities["admin_user"]

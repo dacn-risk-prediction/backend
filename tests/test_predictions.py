@@ -12,7 +12,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.rate_limit import ai_force_refresh_limiter
+from app.models.course import Course
 from app.models.enrollment import Enrollment
+from app.models.semester import Semester
 from app.repositories import ai_advice_cache_repo
 from app.services.ai_advisor import key_rotator
 from app.services.model_client import model_client
@@ -682,3 +684,51 @@ def test_ai_advice_cache_upsert_recovers_from_concurrent_integrity_error(
 
     assert calls["count"] == 2
     assert recovered.advice_markdown == "- Updated after IntegrityError rollback"
+
+
+def test_graduated_student_blocked_on_counterfactual_and_advise_ai(
+    client: TestClient,
+    db_session: Session,
+    seeded_entities: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    student_user = seeded_entities["student_user"]
+    sem_past = Semester(semester_code="HK252", academic_year="2025-2026", term=2, is_active=False)
+    thesis = Course(course_code="CO4337", course_name="Do an Tot nghiep", credits=4)
+    db_session.add_all([sem_past, thesis])
+    db_session.flush()
+    db_session.add(
+        Enrollment(
+            student_id=student_user.user_code,
+            course_code="CO4337",
+            semester_code="HK252",
+            final_score=9.0,
+            gpa_4=4.0,
+            letter_grade="A",
+            passed=True,
+            status="Pass",
+        )
+    )
+    db_session.commit()
+
+    monkeypatch.setattr(
+        model_client,
+        "predict_course_counterfactual",
+        AsyncMock(side_effect=AssertionError("Model service must not be called for graduated student")),
+    )
+
+    cf_res = client.post(
+        "/api/v1/predictions/course/counterfactual",
+        json={"student_id": student_user.user_code, "course_code": "CO2017", "target_goal": "GRADE_B"},
+        headers=auth_headers(student_user),
+    )
+    assert cf_res.status_code == status.HTTP_400_BAD_REQUEST
+    assert "CO4337" in cf_res.json()["detail"]
+
+    advise_res = client.post(
+        "/api/v1/predictions/course/advise-ai",
+        json={"student_id": student_user.user_code, "course_code": "CO2017", "target_goal": "GRADE_B"},
+        headers=auth_headers(student_user),
+    )
+    assert advise_res.status_code == status.HTTP_400_BAD_REQUEST
+    assert "CO4337" in advise_res.json()["detail"]

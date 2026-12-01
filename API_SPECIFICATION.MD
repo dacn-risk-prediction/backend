@@ -1399,6 +1399,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   ```
 - **Response (`200 OK`)**: `CourseCounterfactualResponse`
   - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` (`can_withdraw_hint` is automatically forced to `false` if the semester has no active withdraw deadline or the deadline has passed), and `top_shap_factors`, enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
+- **Error Codes**: `400 Bad Request` (student has already graduated via `CO4337`), `403 Forbidden`, `404 Not Found`, `503 Service Unavailable`.
 
 ---
 
@@ -1423,7 +1424,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "cached_at": "2026-11-25T09:50:00Z"
   }
   ```
-- **Error Codes**: `403 Forbidden`, `404 Not Found`, `429 Too Many Requests` (rate limit on `force_refresh: true`), `503 Service Unavailable`.
+- **Error Codes**: `400 Bad Request` (student has already graduated via `CO4337`), `403 Forbidden`, `404 Not Found`, `429 Too Many Requests` (rate limit on `force_refresh: true`), `503 Service Unavailable`.
 
 ---
 

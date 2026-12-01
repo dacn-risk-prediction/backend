@@ -61,6 +61,8 @@ def _verify_student_prediction_access_and_exists(
     db_session_factory: SessionFactory,
     current_user: User,
     student_id: str,
+    *,
+    reject_graduated: bool = False,
 ) -> None:
     """Enforce strict allowlist RBAC and verify student existence inside a short-lived DB session."""
     if current_user.role == ROLE_STUDENT:
@@ -87,6 +89,11 @@ def _verify_student_prediction_access_and_exists(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Student '{student_id}' not found in database",
+            )
+        if reject_graduated and academic_service.is_student_graduated(db, student_id=student_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Sinh viên đã hoàn thành đồ án tốt nghiệp (CO4337) và đủ điều kiện tốt nghiệp.",
             )
 
 
@@ -242,10 +249,12 @@ async def _fetch_enriched_counterfactual(
 ) -> dict[str, Any]:
     """Shared RBAC, optional rate limit, Model Service call, and DB enrichment."""
     await run_in_threadpool(
-        _verify_student_prediction_access_and_exists,
-        db_session_factory,
-        current_user,
-        payload.student_id,
+        lambda: _verify_student_prediction_access_and_exists(
+            db_session_factory,
+            current_user,
+            payload.student_id,
+            reject_graduated=True,
+        )
     )
     if check_ai_refresh_limit:
         ai_force_refresh_limiter.check(str(current_user.id))
