@@ -60,6 +60,21 @@ class EnrollmentRepository:
         statement = statement.order_by(Enrollment.semester_code.desc()).offset(skip).limit(limit)
         return list(db.scalars(statement).all())
 
+    def get_all_by_student_with_course(
+        self,
+        db: Session,
+        *,
+        student_id: str,
+    ) -> list[Enrollment]:
+        """Fetch complete enrollment history for a student eager-loaded with course metadata."""
+        statement = (
+            select(Enrollment)
+            .options(selectinload(Enrollment.course))
+            .where(Enrollment.student_id == student_id)
+            .order_by(Enrollment.semester_code)
+        )
+        return list(db.scalars(statement).all())
+
     def get_by_class(
         self,
         db: Session,

@@ -6,20 +6,24 @@ Follows the layered architecture specified in .agent/rules/fastapi-backend.md.
 import math
 import re
 import unicodedata
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
-from app.models.curriculum import Curriculum, KnowledgeBlock, ProgramStructure
-from app.models.enrollment import Enrollment
-from app.models.student import Student
 from app.repositories import (
     academic_class_repo,
+    curriculum_repo,
     enrollment_repo,
+    knowledge_block_repo,
+    program_structure_repo,
     semester_repo,
     student_repo,
 )
+
+if TYPE_CHECKING:
+    from app.models.curriculum import Curriculum, ProgramStructure
+    from app.models.enrollment import Enrollment
+    from app.models.student import Student
 
 
 class AcademicService:
@@ -220,15 +224,9 @@ class AcademicService:
         return " ".join(text.lower().split())
 
     @staticmethod
-    def _resolve_student_curriculum(db: Session, student: Student) -> Curriculum | None:
+    def _resolve_student_curriculum(db: Session, student: "Student") -> "Curriculum | None":
         """Match student cohort/major to a Curriculum record with cohort-level fallback."""
-        candidates = list(
-            db.scalars(
-                select(Curriculum)
-                .where(Curriculum.cohort == student.cohort)
-                .order_by(Curriculum.curriculum_id)
-            ).all()
-        )
+        candidates = curriculum_repo.get_multi(db, cohort=student.cohort, limit=500)
         if not candidates:
             return None
 
@@ -271,8 +269,8 @@ class AcademicService:
             else 128.0
         )
 
-        # Load knowledge blocks and curriculum program structures without N+1 queries
-        blocks = list(db.scalars(select(KnowledgeBlock)).all())
+        # Load knowledge blocks and curriculum program structures via repositories (no N+1 queries)
+        blocks = knowledge_block_repo.get_multi(db, limit=500)
         block_meta_map: dict[str, dict[str, Any]] = {
             kb.block_id: {
                 "block_id": kb.block_id,
@@ -282,18 +280,12 @@ class AcademicService:
             for kb in blocks
         }
 
-        program_structures: list[ProgramStructure] = []
+        program_structures: list["ProgramStructure"] = []
         if curriculum:
-            program_structures = list(
-                db.scalars(
-                    select(ProgramStructure)
-                    .options(
-                        selectinload(ProgramStructure.knowledge_block),
-                        selectinload(ProgramStructure.course),
-                    )
-                    .where(ProgramStructure.curriculum_id == curriculum.curriculum_id)
-                    .order_by(ProgramStructure.structure_id)
-                ).all()
+            program_structures = program_structure_repo.get_by_curriculum(
+                db,
+                curriculum_id=curriculum.curriculum_id,
+                limit=1000,
             )
 
         course_meta_map: dict[str, dict[str, Any]] = {}
@@ -333,18 +325,11 @@ class AcademicService:
             elif student_spec_norm and AcademicService._normalize_text(ps.specialization) == student_spec_norm:
                 course_meta_map[code] = entry
 
-        # Load student enrollments joined with course catalog in a single query
-        enrollments = list(
-            db.scalars(
-                select(Enrollment)
-                .options(selectinload(Enrollment.course))
-                .where(Enrollment.student_id == student_id)
-                .order_by(Enrollment.semester_code)
-            ).all()
-        )
+        # Load student enrollments joined with course catalog via repository
+        enrollments = enrollment_repo.get_all_by_student_with_course(db, student_id=student_id)
 
         is_graduated = False
-        attempts_by_course: dict[str, list[Enrollment]] = {}
+        attempts_by_course: dict[str, list["Enrollment"]] = {}
         passed_by_course: dict[str, dict[str, Any]] = {}
         exempted_course_codes: set[str] = set()
 
