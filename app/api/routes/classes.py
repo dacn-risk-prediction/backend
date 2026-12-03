@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import EntityAlreadyExistsError, EntityNotFoundError
 from app.repositories import academic_class_repo
 from app.schemas.academic_class import (
     AcademicClassCreate,
@@ -54,9 +55,8 @@ def create_class(
     """Register a new class into the system."""
     existing = academic_class_repo.get_by_id(db, class_in.class_id)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Class with ID '{class_in.class_id}' already exists",
+        raise EntityAlreadyExistsError(
+            f"Class with ID '{class_in.class_id}' already exists"
         )
     return academic_class_repo.create(db, obj_in=class_in)
 
@@ -71,10 +71,7 @@ def get_class(class_id: str, current_user: CurrentUser, db: SessionDep):
     """Retrieve a class by ID including detailed relationships."""
     cls = academic_class_repo.get_with_details(db, class_id)
     if not cls:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Class '{class_id}' not found",
-        )
+        raise EntityNotFoundError(f"Class '{class_id}' not found")
     return cls
 
 
@@ -93,10 +90,7 @@ def update_class(
     """Update details of an existing class."""
     cls = academic_class_repo.get_by_id(db, class_id)
     if not cls:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Class '{class_id}' not found",
-        )
+        raise EntityNotFoundError(f"Class '{class_id}' not found")
     return academic_class_repo.update(db, db_obj=cls, obj_in=class_in)
 
 
@@ -109,9 +103,6 @@ def delete_class(class_id: str, current_admin: CurrentAdmin, db: SessionDep):
     """Delete a class by its unique ID."""
     cls = academic_class_repo.get_by_id(db, class_id)
     if not cls:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Class '{class_id}' not found",
-        )
+        raise EntityNotFoundError(f"Class '{class_id}' not found")
     academic_class_repo.remove(db, class_id=class_id)
     return None

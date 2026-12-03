@@ -1,6 +1,11 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import (
+    EntityAlreadyExistsError,
+    EntityNotFoundError,
+    ForbiddenError,
+)
 from app.core.security import ROLE_ADMIN, ROLE_LECTURER
 from app.models.user import User
 from app.repositories import lecturer_repo
@@ -22,9 +27,8 @@ def _ensure_lecturer_self_or_admin(current_user: User, lecturer_id: str) -> None
         return
     if current_user.role == ROLE_LECTURER and lecturer_id == current_user.user_code:
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Access forbidden: lecturers can only access or update their own profile",
+    raise ForbiddenError(
+        "Access forbidden: lecturers can only access or update their own profile"
     )
 
 
@@ -62,9 +66,8 @@ def create_lecturer(lecturer_in: LecturerCreate, current_admin: CurrentAdmin, db
     """Register a new lecturer into the system."""
     existing = lecturer_repo.get_by_lecturer_id(db, lecturer_in.lecturer_id)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Lecturer with ID '{lecturer_in.lecturer_id}' already exists",
+        raise EntityAlreadyExistsError(
+            f"Lecturer with ID '{lecturer_in.lecturer_id}' already exists"
         )
     return lecturer_repo.create(db, obj_in=lecturer_in)
 
@@ -80,10 +83,7 @@ def get_lecturer(lecturer_id: str, current_user: CurrentUser, db: SessionDep):
     _ensure_lecturer_self_or_admin(current_user, lecturer_id)
     lecturer = lecturer_repo.get_with_user(db, lecturer_id)
     if not lecturer:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Lecturer '{lecturer_id}' not found",
-        )
+        raise EntityNotFoundError(f"Lecturer '{lecturer_id}' not found")
     return lecturer
 
 
@@ -98,10 +98,7 @@ def get_lecturer_current_classes(lecturer_id: str, current_user: CurrentUser, db
     _ensure_lecturer_self_or_admin(current_user, lecturer_id)
     lecturer = lecturer_repo.get_by_lecturer_id(db, lecturer_id)
     if not lecturer:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Lecturer '{lecturer_id}' not found",
-        )
+        raise EntityNotFoundError(f"Lecturer '{lecturer_id}' not found")
 
     _, classes = academic_service.get_lecturer_current_classes(db, lecturer_id=lecturer_id)
     return classes
@@ -139,17 +136,13 @@ def update_lecturer(
     _ensure_lecturer_self_or_admin(current_user, lecturer_id)
     lecturer = lecturer_repo.get_by_lecturer_id(db, lecturer_id)
     if not lecturer:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Lecturer '{lecturer_id}' not found",
-        )
+        raise EntityNotFoundError(f"Lecturer '{lecturer_id}' not found")
     update_data = lecturer_in.model_dump(exclude_unset=True)
     # Non-admin lecturers cannot reassign user_id on their lecturer profile
     if current_user.role != ROLE_ADMIN:
         if "user_id" in update_data and update_data["user_id"] != lecturer.user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: only administrators can reassign a lecturer's linked user account",
+            raise ForbiddenError(
+                "Access forbidden: only administrators can reassign a lecturer's linked user account"
             )
         update_data.pop("user_id", None)
     return lecturer_repo.update(db, db_obj=lecturer, obj_in=update_data)
@@ -164,9 +157,6 @@ def delete_lecturer(lecturer_id: str, current_admin: CurrentAdmin, db: SessionDe
     """Delete a lecturer record by lecturer ID."""
     lecturer = lecturer_repo.get_by_lecturer_id(db, lecturer_id)
     if not lecturer:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Lecturer '{lecturer_id}' not found",
-        )
+        raise EntityNotFoundError(f"Lecturer '{lecturer_id}' not found")
     lecturer_repo.remove(db, lecturer_id=lecturer_id)
     return None

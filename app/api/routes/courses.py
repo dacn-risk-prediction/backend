@@ -1,6 +1,11 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import (
+    BusinessRuleError,
+    EntityAlreadyExistsError,
+    EntityNotFoundError,
+)
 from app.repositories import course_assessment_repo, course_repo
 from app.schemas.course import (
     CourseCreate,
@@ -46,9 +51,8 @@ def create_course(
     """Register a new course into the system."""
     existing = course_repo.get_by_code(db, course_in.course_code)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Course with code '{course_in.course_code}' already exists",
+        raise EntityAlreadyExistsError(
+            f"Course with code '{course_in.course_code}' already exists"
         )
     return course_repo.create(db, obj_in=course_in)
 
@@ -63,10 +67,7 @@ def get_course(course_code: str, current_user: CurrentUser, db: SessionDep):
     """Retrieve a course by its code, including prerequisite requirements."""
     course = course_repo.get_with_prerequisites(db, course_code)
     if not course:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Course '{course_code}' not found",
-        )
+        raise EntityNotFoundError(f"Course '{course_code}' not found")
     return course
 
 
@@ -85,10 +86,7 @@ def update_course(
     """Update details of an existing course."""
     course = course_repo.get_by_code(db, course_code)
     if not course:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Course '{course_code}' not found",
-        )
+        raise EntityNotFoundError(f"Course '{course_code}' not found")
     return course_repo.update(db, db_obj=course, obj_in=course_in)
 
 
@@ -101,10 +99,7 @@ def delete_course(course_code: str, current_admin: CurrentAdmin, db: SessionDep)
     """Delete a course by its unique code."""
     course = course_repo.get_by_code(db, course_code)
     if not course:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Course '{course_code}' not found",
-        )
+        raise EntityNotFoundError(f"Course '{course_code}' not found")
     course_repo.remove(db, course_code=course_code)
     return None
 
@@ -123,31 +118,19 @@ def add_prerequisite(
 ):
     """Link a prerequisite relationship to a course."""
     if prereq_in.course_code != course_code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="URL course_code does not match payload course_code",
-        )
+        raise BusinessRuleError("URL course_code does not match payload course_code")
     if prereq_in.course_code == prereq_in.related_course_code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A course cannot be a prerequisite of itself",
-        )
+        raise BusinessRuleError("A course cannot be a prerequisite of itself")
     target_course = course_repo.get_with_prerequisites(db, course_code)
     related_course = course_repo.get_by_code(db, prereq_in.related_course_code)
     if not target_course or not related_course:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Either target course or prerequisite course does not exist",
-        )
+        raise EntityNotFoundError("Either target course or prerequisite course does not exist")
     if any(
         p.related_course_code == prereq_in.related_course_code
         and p.relation_type == prereq_in.relation_type
         for p in target_course.prerequisites
     ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This prerequisite relationship already exists",
-        )
+        raise EntityAlreadyExistsError("This prerequisite relationship already exists")
     return course_repo.add_prerequisite(db, obj_in=prereq_in)
 
 
@@ -161,10 +144,7 @@ def get_course_assessment(course_code: str, current_user: CurrentUser, db: Sessi
     """Retrieve score component weights (quiz, lab, btl, midterm, final) for a course."""
     assessment = course_assessment_repo.get_by_course_code(db, course_code)
     if not assessment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Assessment breakdown for course '{course_code}' not found",
-        )
+        raise EntityNotFoundError(f"Assessment breakdown for course '{course_code}' not found")
     return assessment
 
 
@@ -181,8 +161,5 @@ def delete_prerequisite(
     """Delete a prerequisite rule by its ID."""
     success = course_repo.remove_prerequisite(db, prerequisite_id=prerequisite_id)
     if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Prerequisite with ID {prerequisite_id} not found",
-        )
+        raise EntityNotFoundError(f"Prerequisite with ID {prerequisite_id} not found")
     return None

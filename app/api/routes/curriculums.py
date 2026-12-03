@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentUser, SessionDep
+from app.core.exceptions import EntityNotFoundError
 from app.repositories import curriculum_repo, knowledge_block_repo, program_structure_repo
 from app.schemas.curriculum import (
     CurriculumDetailResponse,
@@ -57,10 +58,7 @@ def get_curriculum(curriculum_id: str, current_user: CurrentUser, db: SessionDep
     """Retrieve specific curriculum program with its course structures and knowledge blocks."""
     curriculum = curriculum_repo.get_by_id(db, curriculum_id)
     if not curriculum:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Curriculum '{curriculum_id}' not found",
-        )
+        raise EntityNotFoundError(f"Curriculum '{curriculum_id}' not found")
     return curriculum
 
 
@@ -79,8 +77,5 @@ def get_curriculum_structures(
 ):
     """Retrieve course layout, required credits, and recommended semesters for a curriculum."""
     if not curriculum_repo.exists(db, curriculum_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Curriculum '{curriculum_id}' not found",
-        )
+        raise EntityNotFoundError(f"Curriculum '{curriculum_id}' not found")
     return program_structure_repo.get_by_curriculum(db, curriculum_id=curriculum_id, skip=skip, limit=limit)

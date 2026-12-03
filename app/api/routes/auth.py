@@ -5,6 +5,7 @@ from urllib.parse import parse_qs
 import jwt
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
 from app.api.deps import SessionDep, SessionFactoryDep
@@ -48,10 +49,7 @@ async def _parse_login_credentials(request: Request) -> UserLogin:
     try:
         return UserLogin.model_validate(data)
     except ValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=exc.errors(),
-        ) from exc
+        raise RequestValidationError(exc.errors()) from exc
 
 
 def _authenticate_user(db_session_factory, login_in: UserLogin) -> tuple[uuid.UUID, str]:

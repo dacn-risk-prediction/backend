@@ -8,9 +8,14 @@ Adheres strictly to .agent/rules/fastapi-backend.md (Rule 1 & Rule 6):
 from typing import Any
 
 import httpx
-from fastapi import HTTPException, status
+from fastapi import status
 
 from app.core.config import settings
+from app.core.exceptions import (
+    AppException,
+    EntityNotFoundError,
+    ExternalServiceUnavailableError,
+)
 
 
 class ModelServiceClient:
@@ -60,27 +65,27 @@ class ModelServiceClient:
             res = await client.post(url, json=payload, timeout=timeout)
             if res.status_code == status.HTTP_404_NOT_FOUND:
                 detail = self._safe_extract_detail(res, not_found_detail)
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+                raise EntityNotFoundError(detail)
             if res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
                 detail = self._safe_extract_detail(res, "Models not yet loaded into memory.")
-                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
+                raise ExternalServiceUnavailableError(detail)
             res.raise_for_status()
             return res.json()
-        except HTTPException:
+        except AppException:
             raise
         except httpx.HTTPStatusError as e:
             detail = self._safe_extract_detail(
                 e.response,
                 f"Model Service returned HTTP {e.response.status_code}",
             )
-            raise HTTPException(
+            raise AppException(
+                f"Model Service error: {detail}",
                 status_code=e.response.status_code,
-                detail=f"Model Service error: {detail}",
+                error_code="UPSTREAM_MODEL_ERROR",
             )
         except (httpx.RequestError, httpx.TimeoutException, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI Model Service is unreachable or timed out. Please check if serve.py is running.",
+            raise ExternalServiceUnavailableError(
+                "AI Model Service is unreachable or timed out. Please check if serve.py is running."
             )
 
     async def check_health(self) -> dict[str, Any]:
@@ -96,14 +101,14 @@ class ModelServiceClient:
                 e.response,
                 f"Model Service returned HTTP {e.response.status_code}",
             )
-            raise HTTPException(
+            raise AppException(
+                f"Model Service error: {detail}",
                 status_code=e.response.status_code,
-                detail=f"Model Service error: {detail}",
+                error_code="UPSTREAM_MODEL_ERROR",
             )
         except (httpx.RequestError, httpx.TimeoutException, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI Model Service is currently unavailable. Please verify it is running on port 8001.",
+            raise ExternalServiceUnavailableError(
+                "AI Model Service is currently unavailable. Please verify it is running on port 8001."
             )
 
     async def predict_course(

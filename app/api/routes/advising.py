@@ -10,9 +10,16 @@ Adheres strictly to .agent/rules/fastapi-backend.md:
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
+from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser, SessionDep
+from app.core.exceptions import (
+    AppException,
+    BusinessRuleError,
+    EntityNotFoundError,
+    ForbiddenError,
+)
 from app.core.security import ROLE_ADMIN, ROLE_LECTURER, ROLE_STUDENT
 from app.models.advising import AdvisingSession
 from app.models.user import User
@@ -36,34 +43,24 @@ from app.schemas.advising import (
 router = APIRouter()
 
 
-def _get_and_verify_session(session_id: uuid.UUID, user: User, db: SessionDep) -> AdvisingSession:
+def _get_and_verify_session(session_id: uuid.UUID, user: User, db: Session) -> AdvisingSession:
     """Verify session existence and enforce strict allowlist ownership."""
     session = advising_repo.get_session_by_id(db, session_id)
     if not session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Advising session '{session_id}' not found",
-        )
+        raise EntityNotFoundError(f"Advising session '{session_id}' not found")
     if user.role == ROLE_ADMIN:
         return session
     if user.role == ROLE_STUDENT:
         if session.student_id != user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: you do not own this advising session",
-            )
+            raise ForbiddenError("Access forbidden: you do not own this advising session")
         return session
     if user.role == ROLE_LECTURER:
         if session.lecturer_id != user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: you are not the assigned advisor for this session",
+            raise ForbiddenError(
+                "Access forbidden: you are not the assigned advisor for this session"
             )
         return session
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Access forbidden: insufficient permissions",
-    )
+    raise ForbiddenError("Access forbidden: insufficient permissions")
 
 
 # ==============================================================================
@@ -104,9 +101,8 @@ def create_or_get_session(
         if not academic_class_repo.lecturer_teaches_student(
             db, lecturer_id=lecturer_id, student_id=student_id
         ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: lecturers can only open advising sessions with students in their classes",
+            raise ForbiddenError(
+                "Access forbidden: lecturers can only open advising sessions with students in their classes"
             )
     elif current_user.role == ROLE_STUDENT:
         student_id = current_user.user_code
@@ -115,9 +111,8 @@ def create_or_get_session(
             if not academic_class_repo.lecturer_teaches_student(
                 db, lecturer_id=lecturer_id, student_id=student_id
             ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access forbidden: students can only open advising sessions with lecturers teaching their classes",
+                raise ForbiddenError(
+                    "Access forbidden: students can only open advising sessions with lecturers teaching their classes"
                 )
         else:
             # Auto-resolve lecturer from student's enrolled class in target course and semester
@@ -128,9 +123,8 @@ def create_or_get_session(
             if matched and matched.get("lecturer_id"):
                 lecturer_id = matched["lecturer_id"]
             else:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Cannot determine lecturer for this course enrollment. Please specify lecturer_id.",
+                raise BusinessRuleError(
+                    "Cannot determine lecturer for this course enrollment. Please specify lecturer_id."
                 )
     elif current_user.role == ROLE_ADMIN:
         student_id = payload.student_id
@@ -143,22 +137,15 @@ def create_or_get_session(
             if matched and matched.get("lecturer_id"):
                 lecturer_id = matched["lecturer_id"]
             else:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="lecturer_id is required when no matching enrollment lecturer can be resolved.",
+                raise BusinessRuleError(
+                    "lecturer_id is required when no matching enrollment lecturer can be resolved."
                 )
     else:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: insufficient permissions",
-        )
+        raise ForbiddenError("Access forbidden: insufficient permissions")
 
     # Verify student exists
     if not student_repo.get_by_student_id(db, student_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' does not exist",
-        )
+        raise EntityNotFoundError(f"Student '{student_id}' does not exist")
 
     session, _ = advising_repo.get_or_create_session(
         db,
@@ -404,50 +391,45 @@ def update_appointment_status(
     """Change meeting status with strict one-time recipient confirmation and state validation."""
     appointment = advising_repo.get_appointment_by_id(db, appointment_id)
     if not appointment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Appointment '{appointment_id}' not found",
-        )
+        raise EntityNotFoundError(f"Appointment '{appointment_id}' not found")
     session = _get_and_verify_session(appointment.session_id, current_user, db)
 
     if current_user.role == ROLE_STUDENT and payload.status not in {"CONFIRMED", "CANCELLED"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: students can only confirm or cancel appointments",
+        raise ForbiddenError(
+            "Access forbidden: students can only confirm or cancel appointments"
         )
 
     if payload.status == "PENDING":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot revert an appointment back to PENDING",
-        )
+        raise BusinessRuleError("Cannot revert an appointment back to PENDING")
 
     if appointment.status in {"CANCELLED", "COMPLETED"}:
-        raise HTTPException(
+        raise AppException(
+            f"Appointment is already {appointment.status} and cannot be modified",
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Appointment is already {appointment.status} and cannot be modified",
+            error_code="INVALID_APPOINTMENT_STATE",
         )
 
     if payload.status == "CONFIRMED":
         if appointment.status != "PENDING":
-            raise HTTPException(
+            raise AppException(
+                "Appointment has already been confirmed",
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Appointment has already been confirmed",
+                error_code="INVALID_APPOINTMENT_STATE",
             )
         if (
             appointment.created_by_id is not None
             and appointment.created_by_id == current_user.user_code
             and current_user.role != ROLE_ADMIN
         ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: only the recipient can confirm this appointment",
+            raise ForbiddenError(
+                "Access forbidden: only the recipient can confirm this appointment"
             )
 
     if payload.status == "COMPLETED" and appointment.status != "CONFIRMED":
-        raise HTTPException(
+        raise AppException(
+            "Only confirmed appointments can be marked as completed",
             status_code=status.HTTP_409_CONFLICT,
-            detail="Only confirmed appointments can be marked as completed",
+            error_code="INVALID_APPOINTMENT_STATE",
         )
 
     updated = advising_repo.update_appointment_status(
@@ -511,9 +493,8 @@ def create_task(
 ):
     """Assign a learning action task to the student."""
     if current_user.role not in {ROLE_LECTURER, ROLE_ADMIN}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: only lecturers or admins can assign action tasks",
+        raise ForbiddenError(
+            "Access forbidden: only lecturers or admins can assign action tasks"
         )
     session = _get_and_verify_session(session_id, current_user, db)
     task = advising_repo.create_task(db, session=session, obj_in=payload)
@@ -546,10 +527,7 @@ def toggle_task(
     """Mark action task as completed or incomplete."""
     task = advising_repo.get_task_by_id(db, task_id)
     if not task:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task '{task_id}' not found",
-        )
+        raise EntityNotFoundError(f"Task '{task_id}' not found")
     session = _get_and_verify_session(task.session_id, current_user, db)
     updated = advising_repo.toggle_task_completion(db, task=task, completed=payload.completed)
 

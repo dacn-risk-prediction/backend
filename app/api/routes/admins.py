@@ -1,6 +1,11 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, SessionDep
+from app.core.exceptions import (
+    BusinessRuleError,
+    EntityAlreadyExistsError,
+    EntityNotFoundError,
+)
 from app.repositories import admin_repo, semester_repo
 from app.schemas.admin import (
     AdminCreate,
@@ -60,9 +65,8 @@ def create_admin(admin_in: AdminCreate, current_admin: CurrentAdmin, db: Session
     """Register a new administrator profile."""
     existing = admin_repo.get_by_admin_id(db, admin_in.admin_id)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Admin with ID '{admin_in.admin_id}' already exists",
+        raise EntityAlreadyExistsError(
+            f"Admin with ID '{admin_in.admin_id}' already exists"
         )
     return admin_repo.create(db, obj_in=admin_in)
 
@@ -77,10 +81,7 @@ def get_admin(admin_id: str, current_admin: CurrentAdmin, db: SessionDep):
     """Retrieve detailed administrator profile including linked user account."""
     admin = admin_repo.get_by_admin_id(db, admin_id)
     if not admin:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Admin '{admin_id}' not found",
-        )
+        raise EntityNotFoundError(f"Admin '{admin_id}' not found")
     return admin
 
 
@@ -99,10 +100,7 @@ def update_admin(
     """Update details of an existing administrator profile."""
     admin = admin_repo.get_by_admin_id(db, admin_id)
     if not admin:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Admin '{admin_id}' not found",
-        )
+        raise EntityNotFoundError(f"Admin '{admin_id}' not found")
     return admin_repo.update(db, db_obj=admin, obj_in=admin_in)
 
 
@@ -115,14 +113,8 @@ def delete_admin(admin_id: str, current_admin: CurrentAdmin, db: SessionDep):
     """Delete an administrator record by admin ID."""
     admin = admin_repo.get_by_admin_id(db, admin_id)
     if not admin:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Admin '{admin_id}' not found",
-        )
+        raise EntityNotFoundError(f"Admin '{admin_id}' not found")
     if admin.admin_id == current_admin.user_code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Administrators cannot delete their own admin profile",
-        )
+        raise BusinessRuleError("Administrators cannot delete their own admin profile")
     admin_repo.remove(db, admin_id=admin_id)
     return None

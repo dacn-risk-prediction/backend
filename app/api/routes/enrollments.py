@@ -1,7 +1,12 @@
 import uuid
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import (
+    EntityAlreadyExistsError,
+    EntityNotFoundError,
+    ForbiddenError,
+)
 from app.core.security import ROLE_ADMIN, ROLE_LECTURER, ROLE_STUDENT
 from app.repositories import academic_class_repo, enrollment_repo
 from app.schemas.enrollment import (
@@ -61,9 +66,8 @@ def create_enrollment(
         class_id=enrollment_in.class_id,
     )
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Student '{enrollment_in.student_id}' is already enrolled in class '{enrollment_in.class_id}'",
+        raise EntityAlreadyExistsError(
+            f"Student '{enrollment_in.student_id}' is already enrolled in class '{enrollment_in.class_id}'"
         )
     return enrollment_repo.create(db, obj_in=enrollment_in)
 
@@ -87,23 +91,18 @@ def get_student_enrollments(
         pass
     elif current_user.role == ROLE_STUDENT:
         if student_id != current_user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: students can only view their own enrollments",
+            raise ForbiddenError(
+                "Access forbidden: students can only view their own enrollments"
             )
     elif current_user.role == ROLE_LECTURER:
         if not academic_class_repo.lecturer_teaches_student(
             db, lecturer_id=current_user.user_code, student_id=student_id
         ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: lecturers can only view enrollments of students they teach",
+            raise ForbiddenError(
+                "Access forbidden: lecturers can only view enrollments of students they teach"
             )
     else:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: insufficient permissions",
-        )
+        raise ForbiddenError("Access forbidden: insufficient permissions")
 
     return enrollment_repo.get_by_student(
         db,
@@ -128,24 +127,16 @@ def get_class_roster(
     limit: int = Query(default=100, ge=1, le=500),
 ):
     """Retrieve all enrolled students and grades for a specific class."""
-    if current_user.role == ROLE_ADMIN:
-        pass
-    elif current_user.role == ROLE_LECTURER:
-        academic_class = academic_class_repo.get_by_id(db, class_id)
-        if not academic_class:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Class '{class_id}' not found",
-            )
-        if academic_class.lecturer_id != current_user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: lecturers can only view rosters of classes they teach",
-            )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: lecturer or admin role required",
+    if current_user.role not in {ROLE_ADMIN, ROLE_LECTURER}:
+        raise ForbiddenError("Access forbidden: lecturer or admin role required")
+
+    academic_class = academic_class_repo.get_by_id(db, class_id)
+    if not academic_class:
+        raise EntityNotFoundError(f"Class '{class_id}' not found")
+
+    if current_user.role == ROLE_LECTURER and academic_class.lecturer_id != current_user.user_code:
+        raise ForbiddenError(
+            "Access forbidden: lecturers can only view rosters of classes they teach"
         )
 
     return enrollment_repo.get_by_class(db, class_id=class_id, skip=skip, limit=limit)
@@ -161,10 +152,7 @@ def get_enrollment(enrollment_id: uuid.UUID, current_user: CurrentUser, db: Sess
     """Retrieve a specific enrollment record with strict ownership verification."""
     enrollment = enrollment_repo.get_by_id(db, enrollment_id)
     if not enrollment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Enrollment with ID '{enrollment_id}' not found",
-        )
+        raise EntityNotFoundError(f"Enrollment with ID '{enrollment_id}' not found")
 
     if current_user.role == ROLE_ADMIN:
         return enrollment
@@ -175,9 +163,8 @@ def get_enrollment(enrollment_id: uuid.UUID, current_user: CurrentUser, db: Sess
         if academic_class and academic_class.lecturer_id == current_user.user_code:
             return enrollment
 
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Access forbidden: you do not have permission to view this enrollment",
+    raise ForbiddenError(
+        "Access forbidden: you do not have permission to view this enrollment"
     )
 
 
@@ -196,10 +183,7 @@ def update_enrollment(
     """Update component grades, final GPA, or status of an enrollment."""
     enrollment = enrollment_repo.get_by_id(db, enrollment_id)
     if not enrollment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Enrollment with ID '{enrollment_id}' not found",
-        )
+        raise EntityNotFoundError(f"Enrollment with ID '{enrollment_id}' not found")
     return enrollment_repo.update(db, db_obj=enrollment, obj_in=enrollment_in)
 
 
@@ -216,9 +200,6 @@ def delete_enrollment(
     """Delete an enrollment record by UUID."""
     enrollment = enrollment_repo.get_by_id(db, enrollment_id)
     if not enrollment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Enrollment with ID '{enrollment_id}' not found",
-        )
+        raise EntityNotFoundError(f"Enrollment with ID '{enrollment_id}' not found")
     enrollment_repo.remove(db, enrollment_id=enrollment_id)
     return None

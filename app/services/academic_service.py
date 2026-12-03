@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import EntityNotFoundError
 from app.repositories import (
     academic_class_repo,
     curriculum_repo,
@@ -260,7 +261,7 @@ class AcademicService:
         """Aggregate live transcript, exemption rules, curriculum blocks, and metadata for graduation What-If."""
         student = student_repo.get_by_student_id(db, student_id)
         if not student:
-            raise ValueError(f"Student '{student_id}' not found")
+            raise EntityNotFoundError(f"Student '{student_id}' not found")
 
         curriculum = AcademicService._resolve_student_curriculum(db, student)
         curriculum_total_credits = (

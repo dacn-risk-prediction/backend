@@ -15,11 +15,16 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionFactoryDep
+from app.core.exceptions import (
+    BusinessRuleError,
+    EntityNotFoundError,
+    ForbiddenError,
+)
 from app.core.rate_limit import ai_force_refresh_limiter
 from app.core.security import ROLE_ADMIN, ROLE_LECTURER, ROLE_STUDENT
 from app.models.user import User
@@ -67,33 +72,24 @@ def _verify_student_prediction_access_and_exists(
     """Enforce strict allowlist RBAC and verify student existence inside a short-lived DB session."""
     if current_user.role == ROLE_STUDENT:
         if student_id != current_user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: students can only access their own prediction records",
+            raise ForbiddenError(
+                "Access forbidden: students can only access their own prediction records"
             )
     elif current_user.role not in {ROLE_ADMIN, ROLE_LECTURER}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: insufficient permissions",
-        )
+        raise ForbiddenError("Access forbidden: insufficient permissions")
 
     with db_session_factory() as db:
         if current_user.role == ROLE_LECTURER and not academic_class_repo.lecturer_teaches_student(
             db, lecturer_id=current_user.user_code, student_id=student_id
         ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: lecturers can only access predictions for students in their classes",
+            raise ForbiddenError(
+                "Access forbidden: lecturers can only access predictions for students in their classes"
             )
         if not student_repo.get_by_student_id(db, student_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Student '{student_id}' not found in database",
-            )
+            raise EntityNotFoundError(f"Student '{student_id}' not found in database")
         if reject_graduated and academic_service.is_student_graduated(db, student_id=student_id):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Sinh viên đã hoàn thành đồ án tốt nghiệp (CO4337) và đủ điều kiện tốt nghiệp.",
+            raise BusinessRuleError(
+                "Sinh viên đã hoàn thành đồ án tốt nghiệp (CO4337) và đủ điều kiện tốt nghiệp."
             )
 
 
@@ -183,10 +179,7 @@ def _get_class_meta_or_404_with_factory(
     with db_session_factory() as db:
         class_meta = academic_class_repo.get_class_prediction_metadata(db, class_id=class_id)
         if not class_meta:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Class '{class_id}' not found in database",
-            )
+            raise EntityNotFoundError(f"Class '{class_id}' not found in database")
         return class_meta
 
 
@@ -442,9 +435,8 @@ async def get_class_prediction(
 ) -> ClassPredictionResponse:
     """Predict risk, expected score, GPA, and class-level risk drivers for all enrolled students in a class."""
     if current_user.role not in {ROLE_ADMIN, ROLE_LECTURER}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: only lecturers and admins can access class-wide batch predictions",
+        raise ForbiddenError(
+            "Access forbidden: only lecturers and admins can access class-wide batch predictions"
         )
 
     class_meta = await run_in_threadpool(
@@ -452,9 +444,8 @@ async def get_class_prediction(
     )
 
     if current_user.role == ROLE_LECTURER and class_meta.get("lecturer_id") != current_user.user_code:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: lecturers can only access predictions for classes they teach",
+        raise ForbiddenError(
+            "Access forbidden: lecturers can only access predictions for classes they teach"
         )
 
     prediction = await model_client.predict_class(class_id=class_id, include_shap=include_shap)
@@ -497,28 +488,18 @@ def _load_what_if_snapshot_with_access(
     """Enforce allowlist RBAC, check student existence, and build live graduation What-If snapshot."""
     if current_user.role == ROLE_STUDENT:
         if student_id != current_user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: students can only access their own prediction records",
+            raise ForbiddenError(
+                "Access forbidden: students can only access their own prediction records"
             )
     elif current_user.role not in {ROLE_ADMIN, ROLE_LECTURER}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: insufficient permissions",
-        )
+        raise ForbiddenError("Access forbidden: insufficient permissions")
 
     with db_session_factory() as db:
         if current_user.role == ROLE_LECTURER and not academic_class_repo.lecturer_teaches_student(
             db, lecturer_id=current_user.user_code, student_id=student_id
         ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: lecturers can only access predictions for students in their classes",
-            )
-        if not student_repo.get_by_student_id(db, student_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Student '{student_id}' not found",
+            raise ForbiddenError(
+                "Access forbidden: lecturers can only access predictions for students in their classes"
             )
         return academic_service.build_graduation_what_if_snapshot(db, student_id=student_id)
 
@@ -686,10 +667,9 @@ async def simulate_student_graduation_what_if(
         payload.student_id,
     )
     if not snapshot["is_eligible"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=snapshot["ineligible_reason"]
-            or "Sinh viên không đủ điều kiện giả lập lộ trình tốt nghiệp.",
+        raise BusinessRuleError(
+            snapshot["ineligible_reason"]
+            or "Sinh viên không đủ điều kiện giả lập lộ trình tốt nghiệp."
         )
 
     completed_map = {item["course_code"]: item for item in snapshot["completed_courses"]}
@@ -700,30 +680,26 @@ async def simulate_student_graduation_what_if(
     for item in payload.course_improvements:
         code = item.course_code
         if code in seen_codes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Môn học '{code}' bị trùng lặp trong danh sách cải thiện.",
+            raise BusinessRuleError(
+                f"Môn học '{code}' bị trùng lặp trong danh sách cải thiện."
             )
         seen_codes.add(code)
 
         if code in exempted_codes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Môn '{code}' là môn miễn điểm (12.0), không thể chọn để học cải thiện.",
+            raise BusinessRuleError(
+                f"Môn '{code}' là môn miễn điểm (12.0), không thể chọn để học cải thiện."
             )
 
         course_item = completed_map.get(code)
         if not course_item:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Môn '{code}' chưa được sinh viên hoàn thành có tính điểm.",
+            raise BusinessRuleError(
+                f"Môn '{code}' chưa được sinh viên hoàn thành có tính điểm."
             )
 
         old_gpa4 = float(course_item["old_gpa4"])
         if item.new_gpa4 <= old_gpa4:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Điểm giả lập mới ({item.new_gpa4}) của môn '{code}' phải lớn hơn điểm hiện tại ({old_gpa4}).",
+            raise BusinessRuleError(
+                f"Điểm giả lập mới ({item.new_gpa4}) của môn '{code}' phải lớn hơn điểm hiện tại ({old_gpa4})."
             )
 
         upstream_improvements.append(
@@ -769,10 +745,9 @@ async def recommend_student_graduation_what_if(
         payload.student_id,
     )
     if not snapshot["is_eligible"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=snapshot["ineligible_reason"]
-            or "Sinh viên không đủ điều kiện gợi ý lộ trình học cải thiện.",
+        raise BusinessRuleError(
+            snapshot["ineligible_reason"]
+            or "Sinh viên không đủ điều kiện gợi ý lộ trình học cải thiện."
         )
 
     candidate_courses = [

@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import EntityAlreadyExistsError, EntityNotFoundError
 from app.repositories import semester_repo
 from app.schemas.semester import (
     SemesterCreate,
@@ -49,9 +50,8 @@ def create_semester(
     """Register a new semester into the system."""
     existing = semester_repo.get_by_code(db, semester_in.semester_code)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Semester with code '{semester_in.semester_code}' already exists",
+        raise EntityAlreadyExistsError(
+            f"Semester with code '{semester_in.semester_code}' already exists"
         )
     return semester_repo.create(db, obj_in=semester_in)
 
@@ -66,10 +66,7 @@ def get_active_semester(current_user: CurrentUser, db: SessionDep):
     """Retrieve the currently active academic semester."""
     semester = semester_repo.get_active_semester(db)
     if not semester:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No active semester found",
-        )
+        raise EntityNotFoundError("No active semester found")
     return semester
 
 
@@ -83,10 +80,7 @@ def get_semester(semester_code: str, current_user: CurrentUser, db: SessionDep):
     """Retrieve a semester by its code."""
     semester = semester_repo.get_by_code(db, semester_code)
     if not semester:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Semester '{semester_code}' not found",
-        )
+        raise EntityNotFoundError(f"Semester '{semester_code}' not found")
     return semester
 
 
@@ -105,10 +99,7 @@ def update_semester(
     """Update details of an existing semester."""
     semester = semester_repo.get_by_code(db, semester_code)
     if not semester:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Semester '{semester_code}' not found",
-        )
+        raise EntityNotFoundError(f"Semester '{semester_code}' not found")
     return semester_repo.update(db, db_obj=semester, obj_in=semester_in)
 
 
@@ -125,9 +116,6 @@ def delete_semester(
     """Delete a semester by semester code."""
     semester = semester_repo.get_by_code(db, semester_code)
     if not semester:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Semester '{semester_code}' not found",
-        )
+        raise EntityNotFoundError(f"Semester '{semester_code}' not found")
     semester_repo.remove(db, semester_code=semester_code)
     return None

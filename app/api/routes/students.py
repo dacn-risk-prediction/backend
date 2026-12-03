@@ -1,6 +1,12 @@
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
+from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import (
+    EntityAlreadyExistsError,
+    EntityNotFoundError,
+    ForbiddenError,
+)
 from app.core.security import ROLE_ADMIN, ROLE_LECTURER, ROLE_STUDENT
 from app.models.user import User
 from app.repositories import academic_class_repo, student_repo
@@ -17,30 +23,25 @@ from app.services.academic_service import academic_service
 router = APIRouter()
 
 
-def _ensure_student_read_access(db: SessionDep, current_user: User, student_id: str) -> None:
+def _ensure_student_read_access(db: Session, current_user: User, student_id: str) -> None:
     """Allowlist check: Admin, the student themselves, or a lecturer teaching the student."""
     if current_user.role == ROLE_ADMIN:
         return
     if current_user.role == ROLE_STUDENT:
         if student_id != current_user.user_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: students can only access their own academic records",
+            raise ForbiddenError(
+                "Access forbidden: students can only access their own academic records"
             )
         return
     if current_user.role == ROLE_LECTURER:
         if not academic_class_repo.lecturer_teaches_student(
             db, lecturer_id=current_user.user_code, student_id=student_id
         ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: lecturers can only view students enrolled in their classes",
+            raise ForbiddenError(
+                "Access forbidden: lecturers can only view students enrolled in their classes"
             )
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Access forbidden: insufficient permissions",
-    )
+    raise ForbiddenError("Access forbidden: insufficient permissions")
 
 
 @router.get(
@@ -79,9 +80,8 @@ def create_student(student_in: StudentCreate, current_admin: CurrentAdmin, db: S
     """Register a new student record."""
     existing = student_repo.get_by_student_id(db, student_in.student_id)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Student with ID '{student_in.student_id}' already exists",
+        raise EntityAlreadyExistsError(
+            f"Student with ID '{student_in.student_id}' already exists"
         )
     return student_repo.create(db, obj_in=student_in)
 
@@ -97,10 +97,7 @@ def get_student(student_id: str, current_user: CurrentUser, db: SessionDep):
     _ensure_student_read_access(db, current_user, student_id)
     student = student_repo.get_with_user(db, student_id)
     if not student:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' not found",
-        )
+        raise EntityNotFoundError(f"Student '{student_id}' not found")
     return student
 
 
@@ -115,10 +112,7 @@ def get_student_summary(student_id: str, current_user: CurrentUser, db: SessionD
     _ensure_student_read_access(db, current_user, student_id)
     student = student_repo.get_by_student_id(db, student_id)
     if not student:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' not found",
-        )
+        raise EntityNotFoundError(f"Student '{student_id}' not found")
     return academic_service.get_student_academic_summary(db, student_id=student_id)
 
 
@@ -133,21 +127,16 @@ def get_student_current_courses(student_id: str, current_user: CurrentUser, db: 
     _ensure_student_read_access(db, current_user, student_id)
     student = student_repo.get_by_student_id(db, student_id)
     if not student:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' not found",
-        )
+        raise EntityNotFoundError(f"Student '{student_id}' not found")
 
     semester_code, courses = academic_service.get_student_current_courses(db, student_id=student_id)
     if not courses:
         if academic_service.is_student_graduated(db, student_id=student_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Student '{student_id}' has already graduated and has no registered classes in semester {semester_code}",
+            raise EntityNotFoundError(
+                f"Student '{student_id}' has already graduated and has no registered classes in semester {semester_code}"
             )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' has not registered for any classes in semester {semester_code}",
+        raise EntityNotFoundError(
+            f"Student '{student_id}' has not registered for any classes in semester {semester_code}"
         )
 
     return courses
@@ -168,10 +157,7 @@ def update_student(
     """Update details of an existing student."""
     student = student_repo.get_by_student_id(db, student_id)
     if not student:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' not found",
-        )
+        raise EntityNotFoundError(f"Student '{student_id}' not found")
     return student_repo.update(db, db_obj=student, obj_in=student_in)
 
 
@@ -184,9 +170,6 @@ def delete_student(student_id: str, current_admin: CurrentAdmin, db: SessionDep)
     """Delete a student record by student ID."""
     student = student_repo.get_by_student_id(db, student_id)
     if not student:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Student '{student_id}' not found",
-        )
+        raise EntityNotFoundError(f"Student '{student_id}' not found")
     student_repo.remove(db, student_id=student_id)
     return None

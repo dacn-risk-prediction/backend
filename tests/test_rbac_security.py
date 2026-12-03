@@ -256,6 +256,13 @@ def test_cross_user_and_lecturer_teaching_scope_idor_protection(
     assert client.get(f"/api/v1/lecturers/{lecturer_user.user_code}/current", headers=other_lec_hdrs).status_code == 403
     assert client.get(f"/api/v1/enrollments/classes/{academic_class.class_id}", headers=other_lec_hdrs).status_code == 403
 
+    # Non-existent class_id consistently returns 404 for both Admin and Lecturer, 403 for Student
+    admin_hdrs = auth_headers(seeded_entities["admin_user"])
+    stu_hdrs = auth_headers(student_user)
+    assert client.get("/api/v1/enrollments/classes/NON_EXISTENT_CLASS", headers=admin_hdrs).status_code == 404
+    assert client.get("/api/v1/enrollments/classes/NON_EXISTENT_CLASS", headers=lec_hdrs).status_code == 404
+    assert client.get("/api/v1/enrollments/classes/NON_EXISTENT_CLASS", headers=stu_hdrs).status_code == 403
+
     # 4. Lecturer A CAN access prediction for enrolled student A
     monkeypatch.setattr(
         model_client,

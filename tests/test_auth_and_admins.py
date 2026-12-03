@@ -164,7 +164,49 @@ def test_global_app_exception_handler(client: TestClient) -> None:
 
     res = client.get("/_test_domain_error")
     assert res.status_code == status.HTTP_404_NOT_FOUND
-    assert res.json() == {"detail": "Sample domain entity missing"}
+    body = res.json()
+    assert body["detail"] == "Sample domain entity missing"
+    assert body["error"]["code"] == "ENTITY_NOT_FOUND"
+    assert body["error"]["status"] == 404
+    assert body["error"]["path"] == "/_test_domain_error"
+    assert body["error"]["timestamp"]
+
+    # StarletteHTTPException (e.g., unknown route 404)
+    not_found_res = client.get("/api/v1/non-existent-route-xyz")
+    assert not_found_res.status_code == status.HTTP_404_NOT_FOUND
+    nf_body = not_found_res.json()
+    assert nf_body["detail"] == "Not Found"
+    assert nf_body["error"]["code"] == "NOT_FOUND"
+
+    # RequestValidationError (422) preserves detail list + structured error.details
+    val_res = client.post("/api/v1/auth/refresh", json={})
+    assert val_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    val_body = val_res.json()
+    assert isinstance(val_body["detail"], list)
+    assert val_body["error"]["code"] == "VALIDATION_ERROR"
+    assert val_body["error"]["details"][0]["field"] == "body.refresh_token"
+
+    # /auth/login custom credential parser also routes through RequestValidationError handler
+    login_val_res = client.post("/api/v1/auth/login", json={})
+    assert login_val_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    login_val_body = login_val_res.json()
+    assert isinstance(login_val_body["detail"], list)
+    assert login_val_body["error"]["code"] == "VALIDATION_ERROR"
+    assert login_val_body["error"]["message"] == "Request validation failed"
+    assert len(login_val_body["error"]["details"]) >= 1
+
+    # Unhandled 500 exception returns structured JSON envelope
+    @app.get("/_test_unhandled_error", include_in_schema=False)
+    def _raise_unhandled():
+        raise RuntimeError("Unexpected boom")
+
+    safe_client = TestClient(app, raise_server_exceptions=False)
+    err500 = safe_client.get("/_test_unhandled_error")
+    assert err500.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    err500_body = err500.json()
+    assert err500_body["detail"] == "Internal server error"
+    assert err500_body["error"]["code"] == "INTERNAL_SERVER_ERROR"
+    assert err500_body["error"]["path"] == "/_test_unhandled_error"
 
 
 def test_long_password_does_not_crash_and_case_insensitive_email(

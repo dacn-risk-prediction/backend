@@ -57,7 +57,7 @@ SessionFactoryDep = Annotated[
 TokenDep = Annotated[str, Depends(reusable_oauth2)]
 
 
-def get_current_user(token: TokenDep, db: SessionDep) -> User:
+def get_current_user(token: TokenDep, session_factory: SessionFactoryDep) -> User:
     """Validate access token and return the authenticated user."""
     authenticate_value = "Bearer"
     credentials_exception = HTTPException(
@@ -89,7 +89,8 @@ def get_current_user(token: TokenDep, db: SessionDep) -> User:
     except (ValueError, TypeError):
         raise credentials_exception
 
-    user = user_repo.get_by_id(db, user_uuid)
+    with session_factory() as db:
+        user = user_repo.get_by_id(db, user_uuid)
     if not user:
         raise credentials_exception
 

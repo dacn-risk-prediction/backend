@@ -1,7 +1,13 @@
 import uuid
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
+from app.core.exceptions import (
+    BusinessRuleError,
+    EntityAlreadyExistsError,
+    EntityNotFoundError,
+    ForbiddenError,
+)
 from app.core.security import ROLE_ADMIN, get_password_hash
 from app.repositories import user_repo
 from app.schemas.user import UserCreate, UserResponse, UserUpdate
@@ -43,15 +49,11 @@ def create_user(user_in: UserCreate, current_admin: CurrentAdmin, db: SessionDep
     """Register a new user account with hashed password."""
     existing_email = user_repo.get_by_email(db, user_in.email)
     if existing_email:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"User with email '{user_in.email}' already exists",
-        )
+        raise EntityAlreadyExistsError(f"User with email '{user_in.email}' already exists")
     existing_code = user_repo.get_by_user_code(db, user_in.user_code)
     if existing_code:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"User with user code '{user_in.user_code}' already exists",
+        raise EntityAlreadyExistsError(
+            f"User with user code '{user_in.user_code}' already exists"
         )
     hashed_password = get_password_hash(user_in.password)
     return user_repo.create(db, obj_in=user_in, password_hash=hashed_password)
@@ -77,16 +79,10 @@ def get_user_me(current_user: CurrentUser):
 def get_user(user_id: uuid.UUID, current_user: CurrentUser, db: SessionDep):
     """Retrieve detailed user account information."""
     if current_user.role != ROLE_ADMIN and current_user.id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: you can only view your own user account",
-        )
+        raise ForbiddenError("Access forbidden: you can only view your own user account")
     user = user_repo.get_by_id(db, user_id)
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID '{user_id}' not found",
-        )
+        raise EntityNotFoundError(f"User with ID '{user_id}' not found")
     return user
 
 
@@ -105,17 +101,11 @@ def update_user(
     """Update details of an existing user with strict privilege-escalation guards."""
     is_admin = current_user.role == ROLE_ADMIN
     if not is_admin and current_user.id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: you can only update your own user account",
-        )
+        raise ForbiddenError("Access forbidden: you can only update your own user account")
 
     user = user_repo.get_by_id(db, user_id)
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID '{user_id}' not found",
-        )
+        raise EntityNotFoundError(f"User with ID '{user_id}' not found")
 
     update_data = user_in.model_dump(exclude_unset=True)
 
@@ -127,25 +117,18 @@ def update_user(
     # Non-admins cannot escalate role or change institutional email
     if not is_admin:
         if "role" in update_data and update_data["role"] != user.role:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: only administrators can change user roles",
-            )
+            raise ForbiddenError("Access forbidden: only administrators can change user roles")
         update_data.pop("role", None)
 
         if "email" in update_data and update_data["email"].strip().lower() != user.email.lower():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access forbidden: only administrators can change institutional email",
+            raise ForbiddenError(
+                "Access forbidden: only administrators can change institutional email"
             )
         update_data.pop("email", None)
     else:
         # Prevent admin from self-demoting and locking themselves out
         if user.id == current_user.id and "role" in update_data and update_data["role"] != ROLE_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Administrators cannot downgrade their own role",
-            )
+            raise BusinessRuleError("Administrators cannot downgrade their own role")
 
     raw_password = update_data.pop("password", None)
     if raw_password:
@@ -155,9 +138,8 @@ def update_user(
         normalized_email = update_data["email"].strip().lower()
         existing_email = user_repo.get_by_email(db, normalized_email)
         if existing_email and existing_email.id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"User with email '{normalized_email}' already exists",
+            raise EntityAlreadyExistsError(
+                f"User with email '{normalized_email}' already exists"
             )
         update_data["email"] = normalized_email
 
@@ -172,15 +154,9 @@ def update_user(
 def delete_user(user_id: uuid.UUID, current_admin: CurrentAdmin, db: SessionDep):
     """Delete a user account by UUID (blocks admin self-deletion)."""
     if user_id == current_admin.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Administrators cannot delete their own account",
-        )
+        raise BusinessRuleError("Administrators cannot delete their own account")
     user = user_repo.get_by_id(db, user_id)
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID '{user_id}' not found",
-        )
+        raise EntityNotFoundError(f"User with ID '{user_id}' not found")
     user_repo.remove(db, user_id=user_id)
     return None
