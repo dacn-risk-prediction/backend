@@ -525,7 +525,7 @@ def test_simulate_what_if_validation_enrichment_and_503(
     # Upstream timeout via real ModelServiceClient handler -> 503 Service Unavailable
     monkeypatch.undo()
     mock_async_client = AsyncMock()
-    mock_async_client.post = AsyncMock(side_effect=httpx.ReadTimeout("Model timed out"))
+    mock_async_client.request = AsyncMock(side_effect=httpx.ReadTimeout("Model timed out"))
     monkeypatch.setattr(model_client, "_get_client", lambda: mock_async_client)
 
     timeout_res = client.post(

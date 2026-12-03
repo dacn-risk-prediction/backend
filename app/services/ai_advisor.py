@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,8 @@ from app.repositories import ai_advice_cache_repo
 logger = logging.getLogger(__name__)
 
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+_RETRYABLE_GEMINI_STATUS_CODES = {401, 403, 429}
+MAX_GEMINI_ATTEMPTS_PER_REQUEST = 3
 
 _gemini_http_client: httpx.AsyncClient | None = None
 
@@ -105,6 +108,18 @@ SYSTEM_INSTRUCTION = (
 )
 
 
+_SYSTEM_PROMPT_DIGEST = hashlib.sha256(SYSTEM_INSTRUCTION.encode("utf-8")).hexdigest()[:12]
+
+_COMPONENT_LABELS_VI: dict[str, str] = {
+    "quiz": "Quiz",
+    "lab": "Thực hành / Lab",
+    "btl": "Bài tập lớn",
+    "giua_ky": "Giữa kỳ",
+    "cuoi_ky": "Cuối kỳ",
+    "cuoi_ky_min": "Cuối kỳ tối thiểu",
+}
+
+
 def compute_advice_input_hash(cf_result: dict[str, Any]) -> str:
     """Compute a deterministic SHA-256 hash of student course state and recourse plans."""
     baseline = cf_result.get("baseline") or {}
@@ -117,6 +132,8 @@ def compute_advice_input_hash(cf_result: dict[str, Any]) -> str:
         "semester_code": cf_result.get("semester_code"),
         "target_goal": cf_result.get("target_goal"),
         "model_name": settings.GEMINI_MODEL,
+        "thinking_level": settings.GEMINI_THINKING_LEVEL,
+        "prompt_digest": _SYSTEM_PROMPT_DIGEST,
         "current_marks": baseline.get("current_marks") or {},
         "predicted_score10": baseline.get("predicted_score10"),
         "fail_probability": baseline.get("fail_probability"),
@@ -188,7 +205,11 @@ def build_fallback_advice_markdown(cf_result: dict[str, Any]) -> str:
     if plans:
         best = plans[0]
         changes = best.get("changes") or {}
-        target_parts = ", ".join(f"`{k}` = {v}" for k, v in changes.items() if v is not None)
+        target_parts = ", ".join(
+            f"**{_COMPONENT_LABELS_VI.get(k, k)}** = {v}"
+            for k, v in changes.items()
+            if v is not None
+        )
         if target_parts:
             lines.append(
                 f"- **Kế hoạch gợi ý ({best.get('title', 'Phương án 1')})**: "
@@ -232,7 +253,24 @@ async def call_gemini_api(anonymized_payload: dict[str, Any]) -> str | None:
     }
 
     client = _get_gemini_client()
-    for attempt, api_key in enumerate(rotated_keys, start=1):
+    attempts_budget = rotated_keys[:MAX_GEMINI_ATTEMPTS_PER_REQUEST]
+    total_budget_seconds = max(float(settings.GEMINI_TIMEOUT_SECONDS) * 2.0, 10.0)
+    deadline = time.monotonic() + total_budget_seconds
+
+    for attempt, api_key in enumerate(attempts_budget, start=1):
+        remaining = deadline - time.monotonic()
+        if attempt > 1 and remaining <= 0:
+            logger.warning(
+                "Gemini Interactions API total time budget exceeded (%.1fs); falling back.",
+                total_budget_seconds,
+            )
+            break
+
+        per_attempt_timeout = (
+            min(float(settings.GEMINI_TIMEOUT_SECONDS), max(0.5, remaining))
+            if attempt > 1
+            else float(settings.GEMINI_TIMEOUT_SECONDS)
+        )
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": api_key,
@@ -242,24 +280,39 @@ async def call_gemini_api(anonymized_payload: dict[str, Any]) -> str | None:
                 GEMINI_INTERACTIONS_URL,
                 json=prompt_body,
                 headers=headers,
-                timeout=settings.GEMINI_TIMEOUT_SECONDS,
+                timeout=per_attempt_timeout,
             )
             if res.status_code != 200:
+                is_retryable = (
+                    res.status_code in _RETRYABLE_GEMINI_STATUS_CODES
+                    or res.status_code >= 500
+                )
+                if not is_retryable:
+                    logger.warning(
+                        "Gemini Interactions API returned non-retryable HTTP %s; aborting key rotation.",
+                        res.status_code,
+                    )
+                    break
                 logger.warning(
                     "Gemini Interactions API key attempt %s/%s returned HTTP %s; rotating.",
                     attempt,
-                    len(rotated_keys),
+                    len(attempts_budget),
                     res.status_code,
                 )
                 continue
             text = _extract_gemini_text(res.json())
             if text:
                 return text
+            logger.warning(
+                "Gemini Interactions API key attempt %s/%s returned HTTP 200 with empty/unparseable text; rotating.",
+                attempt,
+                len(attempts_budget),
+            )
         except (httpx.RequestError, httpx.TimeoutException, ValueError, KeyError, TypeError) as exc:
             logger.warning(
                 "Gemini Interactions API key attempt %s/%s failed (%s); rotating.",
                 attempt,
-                len(rotated_keys),
+                len(attempts_budget),
                 type(exc).__name__,
             )
             continue
@@ -306,7 +359,11 @@ async def generate_grounded_advice(
             }
 
     if not force_refresh:
-        cached_data = await run_in_threadpool(_read_cache)
+        cached_data: dict[str, Any] | None = None
+        try:
+            cached_data = await run_in_threadpool(_read_cache)
+        except Exception as exc:
+            logger.warning("Failed to read AI advice cache (continuing without cache): %s", exc)
         if cached_data:
             return {
                 "course_code": cf_result.get("course_code"),
@@ -345,17 +402,28 @@ async def generate_grounded_advice(
                     "cached_at": saved.created_at,
                 }
 
-        saved_data = await run_in_threadpool(_write_cache)
+        saved_advice = advice_text
+        cached_at: datetime | None = None
+        try:
+            saved_data = await run_in_threadpool(_write_cache)
+            saved_advice = saved_data["advice_markdown"]
+            cached_at = saved_data["cached_at"]
+        except Exception as exc:
+            logger.warning(
+                "Failed to persist AI advice cache (returning live Gemini response): %s",
+                exc,
+            )
+
         return {
             "course_code": cf_result.get("course_code"),
             "course_name": cf_result.get("course_name"),
             "semester_code": cf_result.get("semester_code"),
             "target_goal": cf_result.get("target_goal"),
             "scenario_code": primary_scenario,
-            "advice_markdown": saved_data["advice_markdown"],
+            "advice_markdown": saved_advice,
             "source": "gemini",
             "model_name": settings.GEMINI_MODEL,
-            "cached_at": saved_data["cached_at"],
+            "cached_at": cached_at,
         }
 
     return {

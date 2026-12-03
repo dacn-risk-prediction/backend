@@ -235,7 +235,7 @@ def _enrich_course_counterfactual_with_factory(
 
 async def _fetch_enriched_counterfactual(
     payload: PredictCourseCounterfactualRequest,
-    current_user: CurrentUser,
+    current_user: User,
     db_session_factory: SessionFactory,
     *,
     check_ai_refresh_limit: bool = False,

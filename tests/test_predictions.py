@@ -732,3 +732,156 @@ def test_graduated_student_blocked_on_counterfactual_and_advise_ai(
     )
     assert advise_res.status_code == status.HTTP_400_BAD_REQUEST
     assert "CO4337" in advise_res.json()["detail"]
+
+
+def test_model_client_health_503_and_unexpected_upstream_status_mapped_to_502(
+    client: TestClient,
+    seeded_entities: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin_user = seeded_entities["admin_user"]
+    student_user = seeded_entities["student_user"]
+
+    # 1. Model /health returning 503 maps to ExternalServiceUnavailableError (EXTERNAL_SERVICE_UNAVAILABLE)
+    req_health = httpx.Request("GET", "http://localhost:8001/health")
+    res_503 = httpx.Response(503, json={"detail": "Models warming up"}, request=req_health)
+    mock_client_503 = AsyncMock()
+    mock_client_503.request = AsyncMock(return_value=res_503)
+    monkeypatch.setattr(model_client, "_get_client", lambda: mock_client_503)
+
+    health_res = client.get("/api/v1/predictions/health", headers=auth_headers(admin_user))
+    assert health_res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert health_res.json()["error"]["code"] == "EXTERNAL_SERVICE_UNAVAILABLE"
+
+    # 2. Unexpected upstream 401/500 from serve.py maps to 502 Bad Gateway (never leaks 401 to Frontend)
+    req_course = httpx.Request("POST", "http://localhost:8001/predict/course")
+    res_401 = httpx.Response(401, json={"detail": "Upstream auth error"}, request=req_course)
+    mock_client_401 = AsyncMock()
+    mock_client_401.request = AsyncMock(return_value=res_401)
+    monkeypatch.setattr(model_client, "_get_client", lambda: mock_client_401)
+
+    course_res = client.post(
+        "/api/v1/predictions/course",
+        json={"student_id": student_user.user_code, "course_code": "CO2017"},
+        headers=auth_headers(student_user),
+    )
+    assert course_res.status_code == status.HTTP_502_BAD_GATEWAY
+    assert course_res.json()["error"]["code"] == "UPSTREAM_MODEL_ERROR"
+
+
+def test_advise_ai_400_aborts_rotation_empty_200_logs_and_cache_write_failure_safe(
+    client: TestClient,
+    db_session: Session,
+    seeded_entities: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    student_user = seeded_entities["student_user"]
+    academic_class = seeded_entities["academic_class"]
+    db_session.add(
+        Enrollment(
+            student_id=student_user.user_code,
+            class_id=academic_class.class_id,
+            course_code="CO2017",
+            semester_code="HK261",
+            status="enrolled",
+        )
+    )
+    db_session.commit()
+
+    monkeypatch.setattr(
+        model_client,
+        "predict_course_counterfactual",
+        AsyncMock(return_value=_sample_counterfactual_payload(student_user.user_code)),
+    )
+
+    # 1. HTTP 400 Bad Request aborts rotation immediately (does not try remaining 4 keys)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "k1,k2,k3,k4,k5")
+    key_rotator.reset()
+
+    attempts_400: list[str] = []
+
+    class _Client400:
+        async def post(self, url, json, headers, timeout):
+            attempts_400.append(headers["x-goog-api-key"])
+            return httpx.Response(400, json={"error": {"message": "Invalid config"}})
+
+    monkeypatch.setattr("app.services.ai_advisor._get_gemini_client", lambda: _Client400())
+    res_400 = client.post(
+        "/api/v1/predictions/course/advise-ai",
+        json={"student_id": student_user.user_code, "course_code": "CO2017", "target_goal": "GRADE_B"},
+        headers=auth_headers(student_user),
+    )
+    assert res_400.status_code == status.HTTP_200_OK
+    assert res_400.json()["source"] == "fallback"
+    assert "Thực hành / Lab" in res_400.json()["advice_markdown"]
+    assert "Cuối kỳ tối thiểu" in res_400.json()["advice_markdown"]
+    assert len(attempts_400) == 1
+
+    # 2. HTTP 200 with empty text logs warning and rotates; 5 timeouts cap at MAX_GEMINI_ATTEMPTS_PER_REQUEST (3)
+    attempts_timeout: list[str] = []
+
+    class _ClientTimeout:
+        async def post(self, url, json, headers, timeout):
+            attempts_timeout.append(headers["x-goog-api-key"])
+            raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr("app.services.ai_advisor._get_gemini_client", lambda: _ClientTimeout())
+    res_timeout = client.post(
+        "/api/v1/predictions/course/advise-ai",
+        json={
+            "student_id": student_user.user_code,
+            "course_code": "CO2017",
+            "target_goal": "GRADE_B",
+            "force_refresh": True,
+        },
+        headers=auth_headers(student_user),
+    )
+    assert res_timeout.status_code == status.HTTP_200_OK
+    assert res_timeout.json()["source"] == "fallback"
+    assert len(attempts_timeout) == 3
+
+    # 3. Empty 200 logs warning, rotates to next key, and DB cache write failure still returns Gemini advice
+    caplog.clear()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "k1,k2")
+    key_rotator.reset()
+
+    class _ClientEmptyThenOk:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def post(self, url, json, headers, timeout):
+            self.calls += 1
+            if self.calls == 1:
+                return httpx.Response(200, json={"outputs": []})
+            return httpx.Response(
+                200,
+                json={"outputs": [{"type": "text", "text": "- Lời khuyên trực tiếp từ Gemini."}]},
+            )
+
+    monkeypatch.setattr("app.services.ai_advisor._get_gemini_client", lambda: _ClientEmptyThenOk())
+    monkeypatch.setattr(
+        ai_advice_cache_repo,
+        "upsert",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("Simulated DB failure")),
+    )
+
+    with caplog.at_level("WARNING"):
+        res_cache_fail = client.post(
+            "/api/v1/predictions/course/advise-ai",
+            json={
+                "student_id": student_user.user_code,
+                "course_code": "CO2017",
+                "target_goal": "GRADE_B",
+                "force_refresh": True,
+            },
+            headers=auth_headers(student_user),
+        )
+
+    assert res_cache_fail.status_code == status.HTTP_200_OK
+    body = res_cache_fail.json()
+    assert body["source"] == "gemini"
+    assert body["cached_at"] is None
+    assert "Gemini" in body["advice_markdown"]
+    assert "empty/unparseable text" in caplog.text
+    assert "Failed to persist AI advice cache" in caplog.text

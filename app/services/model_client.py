@@ -5,6 +5,7 @@ Adheres strictly to .agent/rules/fastapi-backend.md (Rule 1 & Rule 6):
 - Enforces explicit per-request timeouts and standard 503 Service Unavailable handling on failures.
 """
 
+import logging
 from typing import Any
 
 import httpx
@@ -16,6 +17,8 @@ from app.core.exceptions import (
     EntityNotFoundError,
     ExternalServiceUnavailableError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ModelServiceClient:
@@ -50,19 +53,21 @@ class ModelServiceClient:
             pass
         return fallback
 
-    async def _post_json(
+    async def _request_json(
         self,
+        method: str,
         path: str,
-        payload: dict[str, Any],
         *,
+        json: dict[str, Any] | None = None,
         timeout: float,
         not_found_detail: str,
+        unavailable_detail: str,
     ) -> dict[str, Any]:
-        """Execute POST request against Model Service with uniform error mapping."""
+        """Execute HTTP request against Model Service with uniform error and status mapping."""
         url = f"{self.base_url}{path}"
         client = self._get_client()
         try:
-            res = await client.post(url, json=payload, timeout=timeout)
+            res = await client.request(method, url, json=json, timeout=timeout)
             if res.status_code == status.HTTP_404_NOT_FOUND:
                 detail = self._safe_extract_detail(res, not_found_detail)
                 raise EntityNotFoundError(detail)
@@ -74,42 +79,71 @@ class ModelServiceClient:
         except AppException:
             raise
         except httpx.HTTPStatusError as e:
+            upstream_status = e.response.status_code
+            mapped_status = (
+                upstream_status
+                if upstream_status
+                in {status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT}
+                else status.HTTP_502_BAD_GATEWAY
+            )
             detail = self._safe_extract_detail(
                 e.response,
-                f"Model Service returned HTTP {e.response.status_code}",
+                f"Model Service returned HTTP {upstream_status}",
+            )
+            logger.warning(
+                "Model Service HTTP error on %s %s: upstream_status=%s mapped_status=%s detail=%s",
+                method,
+                path,
+                upstream_status,
+                mapped_status,
+                detail,
             )
             raise AppException(
                 f"Model Service error: {detail}",
-                status_code=e.response.status_code,
+                status_code=mapped_status,
                 error_code="UPSTREAM_MODEL_ERROR",
             )
-        except (httpx.RequestError, httpx.TimeoutException, ValueError):
-            raise ExternalServiceUnavailableError(
-                "AI Model Service is unreachable or timed out. Please check if serve.py is running."
+        except (httpx.RequestError, httpx.TimeoutException, ValueError) as e:
+            logger.warning(
+                "Model Service request failure on %s %s: %s (%s)",
+                method,
+                path,
+                type(e).__name__,
+                e,
             )
+            raise ExternalServiceUnavailableError(unavailable_detail)
+
+    async def _post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float,
+        not_found_detail: str,
+    ) -> dict[str, Any]:
+        """Execute POST request against Model Service with uniform error mapping."""
+        return await self._request_json(
+            "POST",
+            path,
+            json=payload,
+            timeout=timeout,
+            not_found_detail=not_found_detail,
+            unavailable_detail=(
+                "AI Model Service is unreachable or timed out. Please check if serve.py is running."
+            ),
+        )
 
     async def check_health(self) -> dict[str, Any]:
         """Query the Model Service /health endpoint."""
-        url = f"{self.base_url}/health"
-        client = self._get_client()
-        try:
-            res = await client.get(url, timeout=5.0)
-            res.raise_for_status()
-            return res.json()
-        except httpx.HTTPStatusError as e:
-            detail = self._safe_extract_detail(
-                e.response,
-                f"Model Service returned HTTP {e.response.status_code}",
-            )
-            raise AppException(
-                f"Model Service error: {detail}",
-                status_code=e.response.status_code,
-                error_code="UPSTREAM_MODEL_ERROR",
-            )
-        except (httpx.RequestError, httpx.TimeoutException, ValueError):
-            raise ExternalServiceUnavailableError(
+        return await self._request_json(
+            "GET",
+            "/health",
+            timeout=5.0,
+            not_found_detail="Model Service health endpoint not found.",
+            unavailable_detail=(
                 "AI Model Service is currently unavailable. Please verify it is running on port 8001."
-            )
+            ),
+        )
 
     async def predict_course(
         self,

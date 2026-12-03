@@ -18,32 +18,40 @@ The backend follows the principle of **Separation of Concerns (SoC)**:
 
 ```mermaid
 flowchart TD
-    Client([Frontend Client / Next.js / React]) -->|HTTP Request| CORS[CORS Middleware & Exception Handlers]
-    CORS --> Router[app/api/router.py\nAggregated API Router]
+    Client([Frontend Client / Next.js / React]) -->|HTTP Request| Middleware[CORS, Security Headers & Global Exception Handlers]
+    Middleware --> Router[app/api/router.py\nAggregated API Router]
   
     subgraph APILayer [Presentation Layer]
-        Router --> Routes["app/api/routes/\n(Thin Route Handlers: auth, students, courses, ...)"]
-        Routes --> Deps["app/api/deps.py\n(Dependency Injection: SessionDep, Auth, RBAC)"]
+        Router --> Routes["app/api/routes/\n(Thin Route Handlers: auth, students, predictions, advising, ...)"]
+        Routes --> Deps["app/api/deps.py\n(DI: SessionDep, SessionFactoryDep, Auth, RBAC)"]
     end
 
     subgraph DataValidation [Validation & DTO Layer]
         Routes <--> Schemas["app/schemas/\n(Pydantic v2: Base, Create, Update, Response)"]
     end
 
+    subgraph ServiceLayer [Business & External AI Layer]
+        Routes --> Services["app/services/\n- academic_service.py (GPA, CPA, What-If Snapshot)\n- model_client.py (Pooled Async Client -> :8001)\n- ai_advisor.py (Gemini Interactions API & Cache)"]
+        Services -->|HTTP| ModelSvc[(AI/ML Model Service :8001)]
+        Services -->|HTTPS PII-free| Gemini[(Gemini Interactions API)]
+    end
+
     subgraph RepositoriesLayer [Data Access Layer]
         Routes --> Repos["app/repositories/\n(SQLAlchemy 2.0 CRUD Queries: select, scalars)"]
+        Services --> Repos
     end
 
     subgraph DatabaseLayer [Persistence Layer]
         Repos --> Session["app/db/session.py\n(Engine, Connection Pool, SessionLocal)"]
-        Repos --> Models["app/models/\n(SQLAlchemy 2.0 Entities: Mapped, mapped_column)"]
+        Repos --> Models["app/models/\n(SQLAlchemy 2.0 Entities: 18 Tables)"]
         Session --> DB[(PostgreSQL: Neon Cloud / Local Docker)]
     end
 
-    subgraph CoreLayer [Core & Security]
-        Core["app/core/\n- config.py (Pydantic Settings)\n- security.py (bcrypt, JWT, RBAC)"]
+    subgraph CoreLayer [Core, Security & Resilience]
+        Core["app/core/\n- config.py (Pydantic Settings)\n- security.py (bcrypt, PyJWT, RBAC)\n- exceptions.py (AppException & Error Envelope)\n- rate_limit.py (Sliding-Window Rate Limiters)"]
         Deps -.-> Core
         Routes -.-> Core
+        Middleware -.-> Core
     end
 ```
 
@@ -54,35 +62,41 @@ flowchart TD
 ```text
 backend/
 ├── alembic/                 # Database migration scripts & environment
-│   ├── versions/            # Versioned migration files
+│   ├── versions/            # Versioned migration files (10 revisions)
 │   ├── env.py               # Migration runner reading settings.DATABASE_URL
 │   └── README               # Alembic operational guide
 ├── app/
 │   ├── api/                 # API Presentation Layer
-│   │   ├── deps.py          # Dependencies: DB session injection (SessionDep), Auth
-│   │   ├── router.py        # Central aggregator for all endpoint sub-routers
-│   │   └── routes/          # Thin API route handlers (auth, users, students, lecturers, courses, curriculums, ...)
-│   ├── core/                # Core configurations & Security
-│   │   ├── config.py        # Environment variables via pydantic-settings
-│   │   └── security.py      # Password hashing (bcrypt) and JWT token creation
+│   │   ├── deps.py          # Dependencies: SessionDep, SessionFactoryDep, CurrentUser/Admin/Lecturer/Student
+│   │   ├── router.py        # Central aggregator for all 12 endpoint sub-routers
+│   │   └── routes/          # Thin API route handlers (auth, users, admins, students, lecturers, courses, curriculums, semesters, classes, enrollments, predictions, advising)
+│   ├── core/                # Core configurations, Security & Resilience
+│   │   ├── config.py        # Environment variables via pydantic-settings & production secret validation
+│   │   ├── exceptions.py    # Domain exceptions (AppException hierarchy) & global JSON error handlers
+│   │   ├── rate_limit.py    # Thread-safe in-memory sliding-window rate limiters (login, refresh, advise-ai)
+│   │   └── security.py      # Password hashing (bcrypt 72-byte guard) and dual JWT issuance
 │   ├── db/                  # Database connectivity & ORM base
-│   │   ├── base.py          # Central registry importing all 13 models for Alembic
+│   │   ├── base.py          # Central registry importing all 18 table models for Alembic
 │   │   ├── base_class.py    # DeclarativeBase class
-│   │   └── session.py       # Engine with pool_pre_ping=True and SessionLocal
-│   ├── models/              # SQLAlchemy 2.0 ORM domain entities (13 tables)
-│   │   ├── academic_class.py# AcademicClass model
-│   │   ├── admin.py         # Admin model
+│   │   └── session.py       # Engine with pool_pre_ping=True, TCP keepalives & SessionLocal
+│   ├── models/              # SQLAlchemy 2.0 ORM domain entities (18 tables)
+│   │   ├── academic_class.py# AcademicClass model (classes)
+│   │   ├── admin.py         # Admin model (admins)
+│   │   ├── advising.py      # AdvisingSession, AdvisingMessage, AdvisingAppointment, AdvisingActionTask
+│   │   ├── ai_advice_cache.py # AIAdviceCache model (ai_advice_cache)
 │   │   ├── course.py        # Course & CoursePrerequisite models
 │   │   ├── course_assessment.py # CourseAssessment model (evaluation weights)
 │   │   ├── curriculum.py    # Curriculum, KnowledgeBlock, ProgramStructure models
 │   │   ├── enrollment.py    # Enrollment model (grades & performance)
-│   │   ├── lecturer.py      # Lecturer model
-│   │   ├── semester.py      # Semester model (academic year, term, is_active flag)
+│   │   ├── lecturer.py      # Lecturer model (lecturers)
+│   │   ├── semester.py      # Semester model (academic year, term, is_active, withdraw_deadline)
 │   │   ├── student.py       # Student model (academic & socio-economic profile)
 │   │   └── user.py          # User model (accounts & authentication)
-│   ├── repositories/        # Data Access Layer (CRUD queries, GPA calculations, graduation detection)
+│   ├── repositories/        # Data Access Layer (CRUD queries, GPA calculations, advising, AI cache)
 │   │   ├── academic_class.py
 │   │   ├── admin.py
+│   │   ├── advising.py
+│   │   ├── ai_advice_cache.py
 │   │   ├── course.py
 │   │   ├── course_assessment.py
 │   │   ├── curriculum.py
@@ -91,10 +105,15 @@ backend/
 │   │   ├── semester.py
 │   │   ├── student.py
 │   │   └── user.py
-│   ├── schemas/             # Pydantic v2 DTOs (Request / Response validation for all entities)
-│   ├── services/            # Business logic: academic_service.py (GPA, graduation, current courses)
-│   └── main.py              # Application entrypoint & CORS middleware
+│   ├── schemas/             # Pydantic v2 DTOs (Request / Response validation across all 12 modules)
+│   ├── services/            # Business logic & external integrations
+│   │   ├── academic_service.py # GPA/CPA, graduation (CO4337), current term, Graduation What-If snapshot
+│   │   ├── ai_advisor.py    # Grounded Gemini AI advice (PII stripping, key rotation, DB cache, fallback)
+│   │   └── model_client.py  # Pooled async httpx client for AI/ML Model Service (:8001)
+│   └── main.py              # FastAPI app entrypoint, lifespan hooks, CORS, security headers & exception handlers
+├── tests/                   # Automated pytest suite (advising, auth, admins, what-if, migrations, predictions, RBAC)
 ├── .env.example             # Template for environment variables
+├── Dockerfile               # Multi-stage non-root production image powered by uv
 ├── alembic.ini              # Alembic root configuration
 ├── pyproject.toml           # Project metadata & declared dependencies
 ├── uv.lock                  # Deterministic locked dependencies
@@ -104,9 +123,9 @@ backend/
 
 ---
 
-## 3. Database Schema: Clean Business Architecture (13 Tables)
+## 3. Database Schema: Extended Academic & Advising Architecture (18 Tables)
 
-The database schema is fully aligned with the clean business architecture generated by `synthetic-data`, comprising 13 normalized tables:
+The database schema extends the 13 core normalized business tables aligned with `synthetic-data` with 4 tables for two-way Academic Advising and 1 table for grounded Gemini AI advice caching (18 tables total):
 
 ```mermaid
 erDiagram
@@ -129,6 +148,14 @@ erDiagram
     classes ||--o{ enrollments : "attends"
     courses ||--o{ enrollments : "graded for"
     semesters ||--o{ enrollments : "in semester"
+
+    students ||--o{ advising_sessions : "participates"
+    lecturers ||--o{ advising_sessions : "advises"
+    courses ||--o{ advising_sessions : "for course"
+    semesters ||--o{ advising_sessions : "in term"
+    advising_sessions ||--o{ advising_messages : "contains"
+    advising_sessions ||--o{ advising_appointments : "schedules"
+    advising_sessions ||--o{ advising_action_tasks : "assigns"
 ```
 
 ### Table Breakdown by Domain
@@ -137,7 +164,7 @@ erDiagram
 | --------------------------------- | ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **Identity & Access**       | `users`                | `id` (UUID)              | System accounts with role (`admin`, `lecturer`, `student`), email, and credentials                                              |
 |                                   | `admins`               | `admin_id`               | Administrative staff profiles linked 1-to-1 to `users.id`                                                                           |
-|                                   | `students`             | `student_id`             | Enriched student profiles (cohort, major, program, specialization, socio-economic context, English exit, CTXH) linked to `users.id` |
+|                                   | `students`             | `student_id`             | Enriched student profiles (cohort, major, program, specialization, English exit, CTXH days) linked to `users.id`                  |
 |                                   | `lecturers`            | `lecturer_id`            | Academic instructor profiles & faculty department linked to `users.id`                                                              |
 | **Curriculum & Program**    | `curriculums`          | `curriculum_id`          | Official degree program curricula (e.g. `KHMT_K20`) with credit requirements                                                        |
 |                                   | `knowledge_blocks`     | `block_id`               | Knowledge block classifications (General, Core, Specialized) with credit requirements                                                 |
@@ -145,25 +172,32 @@ erDiagram
 | **Course & Assessment**     | `courses`              | `course_code`            | Master course catalog with official names and credit weights                                                                          |
 |                                   | `course_assessments`   | `course_code`            | Course grading weights (`quiz`, `lab`, `btl`, `giua_ky`, `cuoi_ky`)                                                         |
 |                                   | `course_prerequisites` | `course_prerequisite_id` | Course prerequisite and co-requisite requirements                                                                                     |
-| **Term & Academic Classes** | `semesters`            | `semester_code`          | Academic term calendar (`HK201` to `HK261`) with `is_active` active term flag                                                   |
+| **Term & Academic Classes** | `semesters`            | `semester_code`          | Academic term calendar (`HK201` to `HK261`) with `is_active` active term flag and optional `withdraw_deadline`                  |
 |                                   | `classes`              | `class_id`               | Course sections per semester (e.g. `HK261_CO2003_L01`) linked to lecturers                                                          |
 | **Enrollment & Grades**     | `enrollments`          | `id` (UUID)              | Detailed grade records, exam components, GPA 4.0, pass status, and English exemptions (`final_score = 12.0`)                        |
+| **Advising & Intervention** | `advising_sessions`    | `id` (UUID)              | Advising channels unique per `(student_id, lecturer_id, course_code, semester_code)`                                                  |
+|                                   | `advising_messages`    | `id` (UUID)              | Chronological notices, replies, task notices, and appointment notices with `is_read` / `read_at` tracking                           |
+|                                   | `advising_appointments`| `id` (UUID)              | Office or online consultation schedules tracking `created_by_id`, `created_by_role`, and status (`PENDING`/`CONFIRMED`/`CANCELLED`/`COMPLETED`) |
+|                                   | `advising_action_tasks`| `id` (UUID)              | Study improvement action tasks assigned to students with priority, deadline, and completion timestamps                                |
+| **AI Caching**              | `ai_advice_cache`      | `id` (UUID)              | Grounded Gemini AI Markdown advice cached by SHA-256 `input_hash` (with `expires_at` TTL)                                           |
 
 ---
 
 ## 4. Tech Stack
 
-| Component                 | Technology     | Description                                                        |
-| ------------------------- | -------------- | ------------------------------------------------------------------ |
-| **Language**        | Python 3.11+   | Modern type hinting (`Annotated`, `list[str]`, `str \| None`) |
-| **Framework**       | FastAPI        | High-performance asynchronous API framework                        |
-| **Server**          | Uvicorn        | Lightning-fast ASGI server                                         |
-| **Database**        | PostgreSQL     | Serverless Neon PostgreSQL (Cloud) or Local Docker                 |
-| **ORM**             | SQLAlchemy 2.0 | Standard synchronous session with modern 2.0 syntax                |
-| **Migrations**      | Alembic        | Automatic schema versioning and change tracking                    |
-| **Validation**      | Pydantic v2    | High-speed data serialization and validation                       |
-| **Security**        | bcrypt & PyJWT | Robust password hashing and JWT access token issuance              |
-| **Package Manager** | `uv`         | Modern ultra-fast Python package & project manager                 |
+| Component                 | Technology       | Description                                                        |
+| ------------------------- | ---------------- | ------------------------------------------------------------------ |
+| **Language**        | Python 3.11+     | Modern type hinting (`Annotated`, `list[str]`, `str \| None`) |
+| **Framework**       | FastAPI          | High-performance API framework with lifespan hooks & OpenAPI docs  |
+| **Server**          | Uvicorn          | Lightning-fast ASGI server                                         |
+| **Database**        | PostgreSQL       | Serverless Neon PostgreSQL (Cloud) or Local Docker                 |
+| **ORM & Driver**    | SQLAlchemy 2.0 + `psycopg` v3 | Synchronous pooled sessions with modern 2.0 `select`/`scalars` syntax |
+| **Migrations**      | Alembic          | Automatic schema versioning and change tracking                    |
+| **Validation**      | Pydantic v2      | High-speed data serialization and strict DTO validation            |
+| **HTTP Client**     | `httpx`          | Shared connection-pooled `AsyncClient` for `:8001` & Gemini API    |
+| **Security**        | `bcrypt` & `PyJWT` | Password hashing (`<= 72` UTF-8 bytes) & dual-token JWT auth     |
+| **Testing**         | `pytest`         | Automated API, RBAC, migration, and AI integration test suite      |
+| **Package Manager** | `uv`             | Modern ultra-fast Python package & project manager                 |
 
 ---
 
@@ -218,18 +252,27 @@ cp .env.example .env
 Edit `.env` to configure your database connection string and CORS origins:
 
 ```env
-# Database connection string (Neon or Local PostgreSQL)
-# Example for Neon Serverless:
-DATABASE_URL=postgresql://<user>:<password>@<neon-host>/neondb?sslmode=require
+# Environment mode (development | production)
+ENVIRONMENT=development
 
-# Example for Local Docker PostgreSQL:
-# DATABASE_URL=postgresql://postgres:postgres@localhost:5432/risk_warning_db
+# Database connection string (Neon or Local PostgreSQL)
+DATABASE_URL=postgresql://<user>:<password>@<neon-host>/neondb?sslmode=require
 
 # CORS Allowed Origins (Frontend URLs)
 BACKEND_CORS_ORIGINS=["http://localhost:3000","http://localhost:5173"]
 
-# Security & Secret key
-SECRET_KEY=your_super_secret_jwt_key_here
+# Security & Secret key (must be >= 32 chars and non-default in production)
+SECRET_KEY=your_super_secret_jwt_key_here_min_32_chars
+
+# AI/ML Model Service
+MODEL_SERVICE_URL=http://localhost:8001
+
+# Gemini AI Advisor (Optional - single key or comma-separated keys for round-robin)
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_THINKING_LEVEL=minimal
+GEMINI_TIMEOUT_SECONDS=5.0
+AI_ADVICE_CACHE_TTL_DAYS=7
 ```
 
 ---
@@ -265,6 +308,16 @@ uv run uvicorn app.main:app --reload --port 8000
 ```
 
 The server will start at `http://127.0.0.1:8000`.
+
+---
+
+### Step 6: Run Automated Tests (`pytest`)
+
+Run the automated test suite covering RBAC, auth, advising workflows, graduation What-If, predictions, Gemini fallback, and Alembic migrations:
+
+```bash
+uv run pytest
+```
 
 ---
 
@@ -336,81 +389,92 @@ FastAPI generates automated, interactive API documentation:
 
 ### Summary of Registered Endpoints
 
-| Tag                      | Method                       | Endpoint                                            | Description                                                               |
-| ------------------------ | ---------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------- |
-| **Authentication** | `POST`                     | `/api/v1/auth/login`                              | Login with email and password to receive JWT                              |
-| **Authentication** | `POST`                     | `/api/v1/auth/refresh`                            | Rotate and issue fresh access and refresh tokens                          |
-| **Users**          | `GET`                      | `/api/v1/users/me`                                | Get profile of currently authenticated user                               |
-| **Users**          | `GET`, `POST`            | `/api/v1/users/`                                  | List users or register new account                                        |
-| **Users**          | `GET`, `PUT`, `DELETE` | `/api/v1/users/{user_id}`                         | Manage single user profile                                                |
-| **Students**       | `GET`, `POST`            | `/api/v1/students/`                               | List students (cohort/major filter) or create                             |
-| **Students**       | `GET`, `PUT`, `DELETE` | `/api/v1/students/{student_id}`                   | Get detailed profile with linked user account                             |
-| **Students**       | `GET`                      | `/api/v1/students/{student_id}/summary`           | Cumulative GPA, credits, term history & graduation status                 |
-| **Students**       | `GET`                      | `/api/v1/students/{student_id}/current`           | Enrolled courses in current active semester with lecturer details         |
-| **Lecturers**      | `GET`, `POST`            | `/api/v1/lecturers/`                              | List lecturers (department filter) or create                              |
-| **Lecturers**      | `GET`, `PUT`, `DELETE` | `/api/v1/lecturers/{lecturer_id}`                 | Manage lecturer record                                                    |
-| **Lecturers**      | `GET`                      | `/api/v1/lecturers/{lecturer_id}/current`         | All classes taught by lecturer in current active semester                 |
-| **Courses**        | `GET`, `POST`            | `/api/v1/courses/`                                | List courses (search/pagination) or create                                |
-| **Courses**        | `GET`, `PUT`, `DELETE` | `/api/v1/courses/{course_code}`                   | Get course details with prerequisite relations & evaluation scheme        |
-| **Courses**        | `GET`                      | `/api/v1/courses/{course_code}/assessment`        | Get course evaluation weights (quiz, lab, btl, giua_ky, cuoi_ky)          |
-| **Courses**        | `POST`                     | `/api/v1/courses/{course_code}/prerequisites`     | Attach prerequisite rule                                                  |
-| **Courses**        | `DELETE`                   | `/api/v1/courses/prerequisites/{prerequisite_id}` | Remove prerequisite relation                                              |
-| **Curriculums**    | `GET`                      | `/api/v1/curriculums/`                            | List curriculums (cohort, major_code filter)                              |
-| **Curriculums**    | `GET`                      | `/api/v1/curriculums/{curriculum_id}`             | Get curriculum details with knowledge blocks and mapped course structures |
-| **Curriculums**    | `GET`                      | `/api/v1/curriculums/{curriculum_id}/structures`  | Get curriculum program course distribution                                |
-| **Curriculums**    | `GET`                      | `/api/v1/curriculums/knowledge-blocks`            | List knowledge blocks across programs                                     |
-| **Semesters**      | `GET`                      | `/api/v1/semesters/active`                        | Get current active academic semester                                      |
-| **Semesters**      | `GET`, `POST`            | `/api/v1/semesters/`                              | List (with is_active filter) and create academic semesters                |
-| **Semesters**      | `GET`, `PUT`, `DELETE` | `/api/v1/semesters/{semester_code}`               | Manage semester record                                                    |
-| **Classes**        | `GET`, `POST`            | `/api/v1/classes/`                                | List and create classes                                                   |
-| **Classes**        | `GET`, `PUT`, `DELETE` | `/api/v1/classes/{class_id}`                      | Get class details (nested course, lecturer, term)                         |
-| **Enrollments**    | `GET`, `POST`            | `/api/v1/enrollments/`                            | Register enrollment or search records                                     |
-| **Enrollments**    | `GET`                      | `/api/v1/enrollments/students/{student_id}`       | Student transcript and grades by semester                                 |
-| **Enrollments**    | `GET`                      | `/api/v1/enrollments/classes/{class_id}`          | Class grade roster                                                        |
-| **Enrollments**    | `GET`                      | `/api/v1/enrollments/{enrollment_id}`             | Get single enrollment record                                              |
-| **Enrollments**    | `PUT`                      | `/api/v1/enrollments/{enrollment_id}`             | Grade entry (quiz, lab, btl, midterm, final, GPA)                         |
-| **Enrollments**    | `DELETE`                   | `/api/v1/enrollments/{enrollment_id}`             | Delete enrollment record                                                  |
-| **Predictions**    | `GET`                      | `/api/v1/predictions/health`                      | Health check & metadata for AI inference microservice                     |
-| **Predictions**    | `GET`, `POST`            | `/api/v1/predictions/students/{student_id}`       | AI failure prediction, GPA & SHAP explanations for student courses        |
-| **Predictions**    | `POST`                     | `/api/v1/predictions/course`                      | Detailed outcome prediction & XAI factors for single course enrollment    |
-| **Predictions**    | `POST`                     | `/api/v1/predictions/course/counterfactual`       | Constrained counterfactual recourse plans & 13-scenario advice            |
-| **Predictions**    | `POST`                     | `/api/v1/predictions/course/advise-ai`            | On-demand grounded Gemini AI advice with DB cache & fallback              |
-| **Predictions**    | `GET`, `POST`            | `/api/v1/predictions/classes/{class_id}`          | Class batch risk prediction, analytics & student rankings for lecturers   |
-| **Advising**       | `GET`                      | `/api/v1/advising/unread-count`                   | Unread message badge count for current user                               |
-| **Advising**       | `GET`, `POST`            | `/api/v1/advising/sessions`                       | List or start advising conversations (idempotent get_or_create)           |
-| **Advising**       | `GET`, `POST`            | `/api/v1/advising/sessions/{id}/messages`         | Chronological message history (auto-mark read) and send replies/notices   |
-| **Advising**       | `GET`, `POST`            | `/api/v1/advising/sessions/{id}/appointments`     | Schedule advising meetings (office/online consultation)                   |
-| **Advising**       | `PATCH`                    | `/api/v1/advising/appointments/{id}/status`       | Confirm or cancel advising appointment                                    |
-| **Advising**       | `GET`, `POST`            | `/api/v1/advising/sessions/{id}/tasks`            | Manage learning improvement action tasks for at-risk students             |
-| **Advising**       | `PATCH`                    | `/api/v1/advising/tasks/{id}/toggle`              | Toggle task completion status                                             |
+| Tag                               | Method                       | Endpoint                                                    | Description                                                               |
+| --------------------------------- | ---------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------- |
+| **Authentication**                | `POST`                       | `/api/v1/auth/login`                                        | Login (`JSON` or OAuth2 form) to receive JWT pair (rate-limited)          |
+| **Authentication**                | `POST`                       | `/api/v1/auth/refresh`                                      | Rotate and issue fresh access & refresh tokens (rate-limited)             |
+| **Users**                         | `GET`                        | `/api/v1/users/me`                                          | Get profile of currently authenticated user                               |
+| **Users**                         | `GET`, `POST`                | `/api/v1/users/`                                            | List users or register new account (`Admin`)                              |
+| **Users**                         | `GET`, `PUT`, `DELETE`       | `/api/v1/users/{user_id}`                                   | Manage single user profile                                                |
+| **Admins**                        | `GET`                        | `/api/v1/admins/stats`                                      | Exact system-wide SQL `COUNT(*)` dashboard statistics (`Admin`)           |
+| **Admins**                        | `GET`, `POST`                | `/api/v1/admins/`                                           | List administrators or create admin profile (`Admin`)                     |
+| **Admins**                        | `GET`, `PUT`, `DELETE`       | `/api/v1/admins/{admin_id}`                                 | Manage single administrator profile (`Admin`)                             |
+| **Students**                      | `GET`, `POST`                | `/api/v1/students/`                                         | List students (cohort/major filter) or create (`Admin`)                   |
+| **Students**                      | `GET`, `PUT`, `DELETE`       | `/api/v1/students/{student_id}`                             | Get detailed profile with linked user account                             |
+| **Students**                      | `GET`                        | `/api/v1/students/{student_id}/summary`                     | Cumulative GPA, credits, term history & graduation status (`CO4337`)      |
+| **Students**                      | `GET`                        | `/api/v1/students/{student_id}/current`                     | Enrolled courses in current active semester with lecturer details         |
+| **Lecturers**                     | `GET`, `POST`                | `/api/v1/lecturers/`                                        | List lecturers (department filter) or create (`Admin`)                    |
+| **Lecturers**                     | `GET`, `PUT`, `DELETE`       | `/api/v1/lecturers/{lecturer_id}`                           | Manage lecturer record                                                    |
+| **Lecturers**                     | `GET`                        | `/api/v1/lecturers/{lecturer_id}/current`                   | All classes taught by lecturer in current active semester                 |
+| **Courses**                       | `GET`, `POST`                | `/api/v1/courses/`                                          | List courses (search/pagination) or create                                |
+| **Courses**                       | `GET`, `PUT`, `DELETE`       | `/api/v1/courses/{course_code}`                             | Get course details with prerequisite relations & evaluation scheme        |
+| **Courses**                       | `GET`                        | `/api/v1/courses/{course_code}/assessment`                  | Get course evaluation weights (quiz, lab, btl, giua_ky, cuoi_ky)          |
+| **Courses**                       | `POST`                       | `/api/v1/courses/{course_code}/prerequisites`               | Attach prerequisite rule                                                  |
+| **Courses**                       | `DELETE`                     | `/api/v1/courses/prerequisites/{prerequisite_id}`           | Remove prerequisite relation                                              |
+| **Curriculums**                   | `GET`                        | `/api/v1/curriculums/`                                      | List curriculums (cohort, major_code filter)                              |
+| **Curriculums**                   | `GET`                        | `/api/v1/curriculums/knowledge-blocks`                      | List knowledge blocks across programs                                     |
+| **Curriculums**                   | `GET`                        | `/api/v1/curriculums/{curriculum_id}`                       | Get curriculum details with knowledge blocks and mapped course structures |
+| **Curriculums**                   | `GET`                        | `/api/v1/curriculums/{curriculum_id}/structures`            | Get curriculum program course distribution                                |
+| **Semesters**                     | `GET`                        | `/api/v1/semesters/active`                                  | Get current active academic semester                                      |
+| **Semesters**                     | `GET`, `POST`                | `/api/v1/semesters/`                                        | List (with `is_active` filter) and create academic semesters              |
+| **Semesters**                     | `GET`, `PUT`, `DELETE`       | `/api/v1/semesters/{semester_code}`                         | Manage semester record (including `withdraw_deadline`)                    |
+| **Classes**                       | `GET`, `POST`                | `/api/v1/classes/`                                          | List and create classes                                                   |
+| **Classes**                       | `GET`, `PUT`, `DELETE`       | `/api/v1/classes/{class_id}`                                | Get class details (nested course, lecturer, term)                         |
+| **Enrollments**                   | `GET`, `POST`                | `/api/v1/enrollments/`                                      | Register enrollment or search records                                     |
+| **Enrollments**                   | `GET`                        | `/api/v1/enrollments/students/{student_id}`                 | Student transcript and grades by semester                                 |
+| **Enrollments**                   | `GET`                        | `/api/v1/enrollments/classes/{class_id}`                    | Class grade roster                                                        |
+| **Enrollments**                   | `GET`, `PUT`, `DELETE`       | `/api/v1/enrollments/{enrollment_id}`                       | Get, update grades/GPA/status, or delete single enrollment record         |
+| **Predictions & XAI**             | `GET`                        | `/api/v1/predictions/health`                                | Health check & metadata for AI inference microservice (`Admin`)           |
+| **Predictions & XAI**             | `GET`, `POST`                | `/api/v1/predictions/students/{student_id}` / `/student`    | AI failure prediction, GPA & SHAP explanations for student courses        |
+| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course`                                | Detailed outcome prediction & XAI factors for single course enrollment    |
+| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course/counterfactual`                 | Constrained counterfactual recourse plans & 13-scenario advice            |
+| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course/advise-ai`                      | On-demand grounded Gemini AI advice with DB cache & Vietnamese fallback   |
+| **Predictions & XAI**             | `GET`                        | `/api/v1/predictions/students/{student_id}/what-if/context` | Live graduation What-If academic snapshot, eligible courses & baseline    |
+| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/student/what-if`                       | Simulate graduation CPA, knowledge-block spillover & regulation limits    |
+| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/student/what-if/recommend`             | Goal-seeking optimal retake course planner within retake/credit caps      |
+| **Predictions & XAI**             | `GET`, `POST`                | `/api/v1/predictions/classes/{class_id}` / `/class`         | Class batch risk prediction, analytics & student rankings for lecturers   |
+| **Academic Advising & Messaging** | `GET`                        | `/api/v1/advising/unread-count`                             | Unread message badge count for current user                               |
+| **Academic Advising & Messaging** | `GET`                        | `/api/v1/advising/notifications`                            | Cross-session advising notification feed (`all` / `received` / `sent`)    |
+| **Academic Advising & Messaging** | `POST`                       | `/api/v1/advising/read-all`                                 | Mark all incoming advising notifications as read                          |
+| **Academic Advising & Messaging** | `GET`, `POST`                | `/api/v1/advising/sessions`                                 | List or start advising conversations (idempotent `get_or_create`)         |
+| **Academic Advising & Messaging** | `GET`                        | `/api/v1/advising/sessions/{session_id}`                    | Get single advising session details                                       |
+| **Academic Advising & Messaging** | `GET`, `POST`                | `/api/v1/advising/sessions/{session_id}/messages`           | Chronological messages (`mark_read` optional, default `false`) & replies  |
+| **Academic Advising & Messaging** | `POST`                       | `/api/v1/advising/sessions/{session_id}/read`               | Explicitly mark incoming messages in a session as read                    |
+| **Academic Advising & Messaging** | `GET`, `POST`                | `/api/v1/advising/sessions/{session_id}/appointments`       | Schedule advising meetings (office/online consultation)                   |
+| **Academic Advising & Messaging** | `PATCH`                      | `/api/v1/advising/appointments/{appointment_id}/status`     | Confirm (recipient-only), complete, or cancel advising appointment        |
+| **Academic Advising & Messaging** | `GET`, `POST`                | `/api/v1/advising/sessions/{session_id}/tasks`              | Manage learning improvement action tasks for at-risk students             |
+| **Academic Advising & Messaging** | `PATCH`                      | `/api/v1/advising/tasks/{task_id}/toggle`                   | Toggle action task completion status                                      |
 
 ### Key Academic Analytics & Business Features
 
-1. **Clean Business Schema (13 Tables)**:
+1. **Extended Academic & Advising Schema (18 Tables)**:
 
-   - Parity with `synthetic-data` generator across core identities (`users`, `admins`, `students`, `lecturers`), curriculum definitions (`curriculums`, `knowledge_blocks`, `program_structures`), course assessment weights (`courses`, `course_assessments`, `course_prerequisites`), and academic execution history (`semesters`, `classes`, `enrollments`).
+   - 13 core academic tables aligned with `synthetic-data` (`users`, `admins`, `students`, `lecturers`, `curriculums`, `knowledge_blocks`, `program_structures`, `courses`, `course_assessments`, `course_prerequisites`, `semesters`, `classes`, `enrollments`), plus 4 advising tables (`advising_sessions`, `advising_messages`, `advising_appointments`, `advising_action_tasks`) and `ai_advice_cache`.
 2. **English Exemption System (`final_score = 12.0` / `status = Exempted`)**:
 
    - For recognized language exemptions (`LA1003`..`LA1009`), score `12.0` is registered.
    - It grants full credits towards graduation requirements (`total_passed_credits`).
-   - The GPA calculation engine automatically excludes exempted and Pass/Fail courses from the denominator (`total_graded_passed_credits`), preserving valid 4.0 numeric scale integrity.
+   - The GPA/CPA calculation engine automatically excludes exempted and ungraded/withdrawn courses from the denominator (`total_graded_passed_credits`), preserving valid 4.0 numeric scale integrity.
 3. **Holistic Student Profiles for AI Early Warning**:
 
    - `students` table incorporates academic and degree requirements context: `program`, `specialization`, `english_pass`, and accumulated social work days `ctxh_days`.
-4. **Active Term Dynamic Resolution**:
+4. **Active Term & Withdraw Deadline Resolution**:
 
-   - Semesters maintain an `is_active` boolean column (`HK261` currently active, past terms inactive).
+   - Semesters maintain an `is_active` boolean column (`HK261` currently active) and optional `withdraw_deadline` used by counterfactual advising (`can_withdraw_hint`).
    - `GET /api/v1/semesters/active`: Fetches the currently running semester.
-   - `GET /api/v1/students/{student_id}/current`: Automatically resolves the active term and returns enrolled courses with class code, section group, credit weight, and lecturer names without hardcoded semester paths.
+   - `GET /api/v1/students/{student_id}/current`: Automatically resolves the active term and returns enrolled courses with class code, section group, credit weight, and lecturer names.
 5. **Student Academic Performance & Graduation Assessment**:
 
-   - `GET /api/v1/students/{student_id}/summary`: Computes:
-     - Weighted Cumulative GPA across all graded degree courses.
-     - Chronological per-semester GPA history for every term attended.
-     - Graduation detection: sets `is_graduated: true` when a student passes Graduation Thesis (*Đồ án Tốt nghiệp - Khoa học Máy tính* `CO4337`).
-6. **Lecturer Active Teaching Load**:
+   - `GET /api/v1/students/{student_id}/summary`: Computes weighted Cumulative GPA (deduplicated per `course_code`, keeping highest grade on retakes), chronological per-semester GPA history, and graduation status (`is_graduated: true` when passing Graduation Thesis `CO4337`).
+6. **Graduation Trajectory What-If Simulation & Retake Planner**:
 
-   - `GET /api/v1/lecturers/{lecturer_id}/current`: Retrieves all academic classes assigned to a lecturer in the currently active term (`is_active = true`), complete with course title, credit weight, section group, academic year, and enrolled student count per class.
+   - `GET /api/v1/predictions/students/{student_id}/what-if/context`, `POST /api/v1/predictions/student/what-if`, and `POST /api/v1/predictions/student/what-if/recommend` compute live CPA, past retake credits, knowledge-block spillover effects, credit/retake regulation caps, and optimal retake course recommendations without trusting client-supplied CPA figures.
+7. **On-Demand Grounded Gemini AI Advisor (`POST /api/v1/predictions/course/advise-ai`)**:
+
+   - Strips all PII before calling Gemini Interactions API, supports thread-safe round-robin multi-key rotation (max 3 attempts & bounded elapsed time budget, aborting immediately on non-retryable `400`), caches responses in PostgreSQL (`ai_advice_cache`) keyed by state hash including `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, and prompt digest, and safely falls back to deterministic Vietnamese Markdown advice (with Vietnamese score-component labels) when Gemini or cache persistence is unavailable.
+8. **Lecturer Active Teaching Load & Two-Way Advising**:
+
+   - `GET /api/v1/lecturers/{lecturer_id}/current` retrieves all classes taught in the active term with enrollment counts, integrated with `/api/v1/advising/*` sessions, notifications, appointments, and action tasks.
 
 ---
 
@@ -418,7 +482,7 @@ FastAPI generates automated, interactive API documentation:
 
 This codebase strictly adheres to the specifications defined in `.agent/rules/fastapi-backend.md`:
 
-1. **Synchronous Session Pattern**: All database-bound routes and repositories are written as synchronous `def` functions. `async def` is reserved solely for non-blocking I/O operations (e.g. calling the AI Model service via `httpx.AsyncClient`).
-2. **Thin API Layer**: Route handlers are strictly limited to 5–15 lines. No raw SQL or SQLAlchemy `select()` queries inside route handlers.
-3. **Dependency Injection**: Reusable `Annotated` dependencies (e.g., `SessionDep`) manage session lifecycle and connection release.
-4. **Data Isolation**: Response schemas enforce `from_attributes=True` and omit sensitive information (such as `password_hash`).
+1. **Synchronous Session & Threadpool Isolation**: Standard database-bound routes and repositories are written as synchronous `def` functions using `SessionDep`. `async def` routes calling external I/O (`model_client`, Gemini API) offload synchronous SQLAlchemy queries via `run_in_threadpool` and `SessionFactoryDep` so PostgreSQL connections are never held idle during network waits.
+2. **Thin API Layer**: Route handlers delegate queries to `app/repositories/` and analytics/integrations to `app/services/`.
+3. **Standardized Error Envelope & Rate Limiting**: Domain exceptions (`AppException` subclasses in `app/core/exceptions.py`) and validation/DB errors are formatted uniformly with top-level `detail` plus a structured `error` object (`code`, `message`, `status`, `path`, `timestamp`, `details`). Sensitive endpoints (`auth/login`, `auth/refresh`, `advise-ai` with `force_refresh`) are protected by `SlidingWindowRateLimiter`.
+4. **Data Isolation**: Response schemas enforce `from_attributes=True` and omit sensitive fields (such as `password_hash`).
