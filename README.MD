@@ -255,17 +255,20 @@ Edit `.env` to configure your database connection string and CORS origins:
 # Environment mode (development | production)
 ENVIRONMENT=development
 
-# Database connection string (Neon or Local PostgreSQL)
+# Security & Secret key (must be >= 32 chars and non-default in production; generate via `openssl rand -hex 32`)
+SECRET_KEY=your_super_secret_jwt_key_here_min_32_chars
+
+# Database connection string (Neon or Local PostgreSQL; use `-pooler` host for runtime, direct host for migrations)
 DATABASE_URL=postgresql://<user>:<password>@<neon-host>/neondb?sslmode=require
 
-# CORS Allowed Origins (Frontend URLs)
+# CORS Allowed Origins (MUST be a JSON array, no trailing slash)
 BACKEND_CORS_ORIGINS=["http://localhost:3000","http://localhost:5173"]
-
-# Security & Secret key (must be >= 32 chars and non-default in production)
-SECRET_KEY=your_super_secret_jwt_key_here_min_32_chars
 
 # AI/ML Model Service
 MODEL_SERVICE_URL=http://localhost:8001
+MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS=5.0
+MODEL_SERVICE_TIMEOUT_SECONDS=30.0
+MODEL_SERVICE_CLASS_TIMEOUT_SECONDS=30.0
 
 # Gemini AI Advisor (Optional - single key or comma-separated keys for round-robin)
 GEMINI_API_KEY=
@@ -362,9 +365,9 @@ curl http://localhost:8000/health
 docker logs -f dacn-backend
 ```
 
-#### 4. Run Migrations inside Container (Optional)
+#### 4. Run Migrations inside Container (Local Docker Only)
 
-Apply database schema migrations directly within the running container:
+Apply database schema migrations directly within a running local container (note: interactive shell / `docker exec` is **not** available on Render Free plan — see the Render deployment guide below):
 
 ```bash
 docker exec -it dacn-backend alembic upgrade head
@@ -375,6 +378,46 @@ docker exec -it dacn-backend alembic upgrade head
 ```bash
 docker stop dacn-backend && docker rm dacn-backend
 ```
+
+---
+
+### Deploy to Render (Free Plan)
+
+#### 1. Environment Variables on Render
+
+Configure the following environment variables in the Render service dashboard:
+
+| Variable | Recommended Value / Format | Notes |
+| --- | --- | --- |
+| `ENVIRONMENT` | `production` | Enables strict `SECRET_KEY` validation on startup |
+| `SECRET_KEY` | `<64-hex-chars>` | Generate via `openssl rand -hex 32` (>= 32 chars, never reuse dev key) |
+| `DATABASE_URL` | `postgresql://...@...-pooler.../neondb?sslmode=require` | Prefer Neon pooled host (`-pooler`) for runtime connection limits |
+| `MODEL_SERVICE_URL` | `https://thanhnhanqs2005--dacn-model-service-fastapi-app.us-east.modal.run` | Trailing `/` is safely stripped by `ModelServiceClient` |
+| `BACKEND_CORS_ORIGINS` | `["https://your-app.vercel.app"]` | Must be a JSON array, **no trailing slash** |
+| `MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS` | `30` | Higher than local `5.0` to tolerate Modal cold starts (~15s+) |
+| `MODEL_SERVICE_TIMEOUT_SECONDS` | `60` | Covers `/predict/course`, `/counterfactual`, `/predict/student`, `/what-if*` |
+| `MODEL_SERVICE_CLASS_TIMEOUT_SECONDS` | `90` | Covers batch `/predict/class` inference under cold start |
+| `GEMINI_API_KEY` | `key1,key2,...` | Optional; comma-separated keys for round-robin failover |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Or `gemini-4-hydrogen` |
+| `GEMINI_THINKING_LEVEL` | `low` | Or `minimal` |
+| `GEMINI_TIMEOUT_SECONDS` | `12.0` | Timeout per Gemini HTTP attempt |
+| `AI_ADVICE_CACHE_TTL_DAYS` | `7` | Cache TTL in PostgreSQL |
+
+- **Port Binding:** Render injects `PORT` dynamically (default `10000`). The `Dockerfile` `CMD` honors `${PORT:-8000}` and sets `--proxy-headers --forwarded-allow-ips=*` so rate limiters see real client IPs behind Render's proxy.
+
+#### 2. Database Migrations (Option A — Run from Local CLI)
+
+Render Free plan does **not** support Pre-Deploy Commands or interactive Shell (`docker exec`). Run migrations manually from your local machine against the Neon **direct** (non-`-pooler`) URL **before** deploying code that depends on schema changes:
+
+```bash
+DATABASE_URL="<neon_direct_url>" uv run alembic upgrade head
+DATABASE_URL="<neon_direct_url>" uv run alembic current
+```
+
+> [!WARNING]
+> If your local `.env` points to the production Neon database, commands like `make migrate` or `uv run alembic upgrade head` will target production directly. Use a separate Neon branch or local PostgreSQL for development schema work.
+>
+> Cold starts on Render Free (after 15 minutes of inactivity) and Modal scale-to-zero may delay the first request by 30–60s; the increased `MODEL_SERVICE_*_TIMEOUT_SECONDS` values above prevent premature `503` responses during warmup.
 
 ---
 

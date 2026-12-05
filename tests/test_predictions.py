@@ -1,5 +1,6 @@
 """Tests for AI prediction endpoints, counterfactuals, Gemini advise-ai, DB enrichment, RBAC, and 503 handling."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
@@ -8,16 +9,17 @@ import httpx
 import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.rate_limit import ai_force_refresh_limiter
 from app.models.course import Course
 from app.models.enrollment import Enrollment
 from app.models.semester import Semester
 from app.repositories import ai_advice_cache_repo
 from app.services.ai_advisor import key_rotator
-from app.services.model_client import model_client
+from app.services.model_client import ModelServiceClient, model_client
 from tests.conftest import auth_headers
 
 
@@ -885,3 +887,43 @@ def test_advise_ai_400_aborts_rotation_empty_200_logs_and_cache_write_failure_sa
     assert "Gemini" in body["advice_markdown"]
     assert "empty/unparseable text" in caplog.text
     assert "Failed to persist AI advice cache" in caplog.text
+
+
+def test_model_service_timeouts_read_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS", 3.0)
+    monkeypatch.setattr(settings, "MODEL_SERVICE_TIMEOUT_SECONDS", 42.0)
+    monkeypatch.setattr(settings, "MODEL_SERVICE_CLASS_TIMEOUT_SECONDS", 77.0)
+
+    captured_timeouts: list[tuple[str, float]] = []
+
+    async def _fake_request(self, method, url, json=None, timeout=None, **kwargs):
+        captured_timeouts.append((url, timeout))
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", _fake_request)
+
+    async def _run() -> None:
+        client = ModelServiceClient("http://test")
+        try:
+            await client.check_health()
+            await client.predict_course("SV001", "CO2017")
+            await client.predict_class("L01")
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())
+
+    assert captured_timeouts == [
+        ("http://test/health", 3.0),
+        ("http://test/predict/course", 42.0),
+        ("http://test/predict/class", 77.0),
+    ]
+
+
+def test_model_service_timeout_settings_reject_non_positive_values() -> None:
+    with pytest.raises(ValidationError):
+        Settings(MODEL_SERVICE_TIMEOUT_SECONDS=0)
+    with pytest.raises(ValidationError):
+        Settings(MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS=-1.0)
+    with pytest.raises(ValidationError):
+        Settings(MODEL_SERVICE_CLASS_TIMEOUT_SECONDS=0)

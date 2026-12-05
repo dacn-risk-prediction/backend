@@ -51,6 +51,7 @@ USER appuser
 # Expose HTTP port
 EXPOSE 8000
 
-# Startup command: equivalent uvicorn configuration adhering to project rules
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Startup command: honor Render's injected PORT, use exec for direct SIGTERM delivery,
+# and trust reverse-proxy forwarded headers so rate limiting sees real client IPs.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers '--forwarded-allow-ips=*'"]
 

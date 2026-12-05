@@ -1,5 +1,6 @@
 import logging
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
 
     # AI/ML Model Service (External Inference Microservice)
     MODEL_SERVICE_URL: str = "http://localhost:8001"
+    MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0)
+    MODEL_SERVICE_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    MODEL_SERVICE_CLASS_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
 
     # Gemini AI Advisor (On-demand grounded advice; GEMINI_API_KEY supports comma-separated keys)
     GEMINI_API_KEY: str | None = None

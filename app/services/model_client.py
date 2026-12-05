@@ -129,7 +129,7 @@ class ModelServiceClient:
             timeout=timeout,
             not_found_detail=not_found_detail,
             unavailable_detail=(
-                "AI Model Service is unreachable or timed out. Please check if serve.py is running."
+                "AI Model Service is unreachable or timed out. Please verify MODEL_SERVICE_URL is reachable."
             ),
         )
 
@@ -138,10 +138,10 @@ class ModelServiceClient:
         return await self._request_json(
             "GET",
             "/health",
-            timeout=5.0,
+            timeout=settings.MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS,
             not_found_detail="Model Service health endpoint not found.",
             unavailable_detail=(
-                "AI Model Service is currently unavailable. Please verify it is running on port 8001."
+                "AI Model Service is currently unavailable. Please verify MODEL_SERVICE_URL is reachable."
             ),
         )
 
@@ -162,7 +162,7 @@ class ModelServiceClient:
         return await self._post_json(
             "/predict/course",
             payload,
-            timeout=15.0,
+            timeout=settings.MODEL_SERVICE_TIMEOUT_SECONDS,
             not_found_detail="Student or course not found in model records.",
         )
 
@@ -194,7 +194,7 @@ class ModelServiceClient:
         return await self._post_json(
             "/predict/course/counterfactual",
             payload,
-            timeout=10.0,
+            timeout=settings.MODEL_SERVICE_TIMEOUT_SECONDS,
             not_found_detail="Student or course not found in model records.",
         )
 
@@ -213,7 +213,7 @@ class ModelServiceClient:
         return await self._post_json(
             "/predict/student",
             payload,
-            timeout=20.0,
+            timeout=settings.MODEL_SERVICE_TIMEOUT_SECONDS,
             not_found_detail=f"Student '{student_id}' has no registered courses in target semester.",
         )
 
@@ -230,7 +230,7 @@ class ModelServiceClient:
         return await self._post_json(
             "/predict/class",
             payload,
-            timeout=25.0,
+            timeout=settings.MODEL_SERVICE_CLASS_TIMEOUT_SECONDS,
             not_found_detail=f"Class '{class_id}' not found in enrollment records.",
         )
 
@@ -242,7 +242,7 @@ class ModelServiceClient:
         return await self._post_json(
             "/predict/student/what-if",
             payload,
-            timeout=10.0,
+            timeout=settings.MODEL_SERVICE_TIMEOUT_SECONDS,
             not_found_detail="Student graduation What-If context not found in model records.",
         )
 
@@ -254,7 +254,7 @@ class ModelServiceClient:
         return await self._post_json(
             "/predict/student/what-if/recommend",
             payload,
-            timeout=10.0,
+            timeout=settings.MODEL_SERVICE_TIMEOUT_SECONDS,
             not_found_detail="Student graduation What-If recommendation context not found in model records.",
         )
 
