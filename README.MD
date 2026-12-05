@@ -43,7 +43,7 @@ flowchart TD
 
     subgraph DatabaseLayer [Persistence Layer]
         Repos --> Session["app/db/session.py\n(Engine, Connection Pool, SessionLocal)"]
-        Repos --> Models["app/models/\n(SQLAlchemy 2.0 Entities: 18 Tables)"]
+        Repos --> Models["app/models/\n(SQLAlchemy 2.0 Entities: 19 Tables)"]
         Session --> DB[(PostgreSQL: Neon Cloud / Local Docker)]
     end
 
@@ -62,7 +62,7 @@ flowchart TD
 ```text
 backend/
 ├── alembic/                 # Database migration scripts & environment
-│   ├── versions/            # Versioned migration files (10 revisions)
+│   ├── versions/            # Versioned migration files (11 revisions)
 │   ├── env.py               # Migration runner reading settings.DATABASE_URL
 │   └── README               # Alembic operational guide
 ├── app/
@@ -76,10 +76,10 @@ backend/
 │   │   ├── rate_limit.py    # Thread-safe in-memory sliding-window rate limiters (login, refresh, advise-ai)
 │   │   └── security.py      # Password hashing (bcrypt 72-byte guard) and dual JWT issuance
 │   ├── db/                  # Database connectivity & ORM base
-│   │   ├── base.py          # Central registry importing all 18 table models for Alembic
+│   │   ├── base.py          # Central registry importing all 19 table models for Alembic
 │   │   ├── base_class.py    # DeclarativeBase class
-│   │   └── session.py       # Engine with pool_pre_ping=True, TCP keepalives & SessionLocal
-│   ├── models/              # SQLAlchemy 2.0 ORM domain entities (18 tables)
+│   │   └── session.py       # Engine with pool_pre_ping=True, TCP keepalives, prepare_threshold=None & SessionLocal
+│   ├── models/              # SQLAlchemy 2.0 ORM domain entities (19 tables)
 │   │   ├── academic_class.py# AcademicClass model (classes)
 │   │   ├── admin.py         # Admin model (admins)
 │   │   ├── advising.py      # AdvisingSession, AdvisingMessage, AdvisingAppointment, AdvisingActionTask
@@ -89,10 +89,11 @@ backend/
 │   │   ├── curriculum.py    # Curriculum, KnowledgeBlock, ProgramStructure models
 │   │   ├── enrollment.py    # Enrollment model (grades & performance)
 │   │   ├── lecturer.py      # Lecturer model (lecturers)
+│   │   ├── refresh_token.py # RefreshToken model (stateful HttpOnly cookie rotation & reuse detection)
 │   │   ├── semester.py      # Semester model (academic year, term, is_active, withdraw_deadline)
 │   │   ├── student.py       # Student model (academic & socio-economic profile)
 │   │   └── user.py          # User model (accounts & authentication)
-│   ├── repositories/        # Data Access Layer (CRUD queries, GPA calculations, advising, AI cache)
+│   ├── repositories/        # Data Access Layer (CRUD queries, GPA calculations, advising, AI cache, auth sessions)
 │   │   ├── academic_class.py
 │   │   ├── admin.py
 │   │   ├── advising.py
@@ -102,6 +103,7 @@ backend/
 │   │   ├── curriculum.py
 │   │   ├── enrollment.py
 │   │   ├── lecturer.py
+│   │   ├── refresh_token.py
 │   │   ├── semester.py
 │   │   ├── student.py
 │   │   └── user.py
@@ -123,9 +125,9 @@ backend/
 
 ---
 
-## 3. Database Schema: Extended Academic & Advising Architecture (18 Tables)
+## 3. Database Schema: Extended Academic & Advising Architecture (19 Tables)
 
-The database schema extends the 13 core normalized business tables aligned with `synthetic-data` with 4 tables for two-way Academic Advising and 1 table for grounded Gemini AI advice caching (18 tables total):
+The database schema extends the 13 core normalized business tables aligned with `synthetic-data` with 4 tables for two-way Academic Advising, 1 table for grounded Gemini AI advice caching, and 1 table for stateful refresh token rotation & revocation (19 tables total):
 
 ```mermaid
 erDiagram
@@ -163,6 +165,7 @@ erDiagram
 | Domain                            | Table                    | Primary Key                | Description & Core Relationships                                                                                                      |
 | --------------------------------- | ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **Identity & Access**       | `users`                | `id` (UUID)              | System accounts with role (`admin`, `lecturer`, `student`), email, and credentials                                              |
+|                                   | `refresh_tokens`       | `jti` (UUID)             | Stateful HttpOnly refresh token sessions (`family_id`, SHA-256 `token_hash`, rotation chain, revocation & reuse detection)          |
 |                                   | `admins`               | `admin_id`               | Administrative staff profiles linked 1-to-1 to `users.id`                                                                           |
 |                                   | `students`             | `student_id`             | Enriched student profiles (cohort, major, program, specialization, English exit, CTXH days) linked to `users.id`                  |
 |                                   | `lecturers`            | `lecturer_id`            | Academic instructor profiles & faculty department linked to `users.id`                                                              |
@@ -391,6 +394,8 @@ Configure the following environment variables in the Render service dashboard:
 | --- | --- | --- |
 | `ENVIRONMENT` | `production` | Enables strict `SECRET_KEY` validation on startup |
 | `SECRET_KEY` | `<64-hex-chars>` | Generate via `openssl rand -hex 32` (>= 32 chars, never reuse dev key) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | Short-lived in-memory access token lifetime (minutes) |
+| `REFRESH_COOKIE_SAMESITE` | `lax` | Option A: Vercel rewrites `/api/v1/auth/*` so cookie is first-party (`Secure` auto-enabled in production) |
 | `DATABASE_URL` | `postgresql://...@...-pooler.../neondb?sslmode=require` | Prefer Neon pooled host (`-pooler`) for runtime connection limits |
 | `MODEL_SERVICE_URL` | `https://thanhnhanqs2005--dacn-model-service-fastapi-app.us-east.modal.run` | Trailing `/` is safely stripped by `ModelServiceClient` |
 | `BACKEND_CORS_ORIGINS` | `["https://your-app.vercel.app"]` | Must be a JSON array, **no trailing slash** |
@@ -434,8 +439,10 @@ FastAPI generates automated, interactive API documentation:
 
 | Tag                               | Method                       | Endpoint                                                    | Description                                                               |
 | --------------------------------- | ---------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------- |
-| **Authentication**                | `POST`                       | `/api/v1/auth/login`                                        | Login (`JSON` or OAuth2 form) to receive JWT pair (rate-limited)          |
-| **Authentication**                | `POST`                       | `/api/v1/auth/refresh`                                      | Rotate and issue fresh access & refresh tokens (rate-limited)             |
+| **Authentication**                | `POST`                       | `/api/v1/auth/login`                                        | Login (`JSON` or OAuth2 form): returns access JWT + sets `HttpOnly` refresh cookie (rate-limited) |
+| **Authentication**                | `POST`                       | `/api/v1/auth/refresh`                                      | Rotate stateful `HttpOnly` refresh cookie & issue fresh access JWT (CSRF-protected, reuse-detection, rate-limited) |
+| **Authentication**                | `POST`                       | `/api/v1/auth/logout`                                       | Revoke current refresh token family in DB & clear `HttpOnly` cookie (CSRF-protected) |
+| **Authentication**                | `POST`                       | `/api/v1/auth/logout-all`                                   | Revoke all active refresh sessions across all devices for the authenticated user |
 | **Users**                         | `GET`                        | `/api/v1/users/me`                                          | Get profile of currently authenticated user                               |
 | **Users**                         | `GET`, `POST`                | `/api/v1/users/`                                            | List users or register new account (`Admin`)                              |
 | **Users**                         | `GET`, `PUT`, `DELETE`       | `/api/v1/users/{user_id}`                                   | Manage single user profile                                                |
@@ -490,9 +497,9 @@ FastAPI generates automated, interactive API documentation:
 
 ### Key Academic Analytics & Business Features
 
-1. **Extended Academic & Advising Schema (18 Tables)**:
+1. **Extended Academic, Advising & Auth Schema (19 Tables)**:
 
-   - 13 core academic tables aligned with `synthetic-data` (`users`, `admins`, `students`, `lecturers`, `curriculums`, `knowledge_blocks`, `program_structures`, `courses`, `course_assessments`, `course_prerequisites`, `semesters`, `classes`, `enrollments`), plus 4 advising tables (`advising_sessions`, `advising_messages`, `advising_appointments`, `advising_action_tasks`) and `ai_advice_cache`.
+   - 13 core academic tables aligned with `synthetic-data` (`users`, `admins`, `students`, `lecturers`, `curriculums`, `knowledge_blocks`, `program_structures`, `courses`, `course_assessments`, `course_prerequisites`, `semesters`, `classes`, `enrollments`), plus 4 advising tables (`advising_sessions`, `advising_messages`, `advising_appointments`, `advising_action_tasks`), `ai_advice_cache`, and `refresh_tokens` (stateful HttpOnly cookie rotation & reuse detection).
 2. **English Exemption System (`final_score = 12.0` / `status = Exempted`)**:
 
    - For recognized language exemptions (`LA1003`..`LA1009`), score `12.0` is registered.

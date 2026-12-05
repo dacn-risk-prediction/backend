@@ -14,6 +14,7 @@ from app.models.course_assessment import CourseAssessment  # noqa: F401
 from app.models.curriculum import Curriculum, KnowledgeBlock, ProgramStructure  # noqa: F401
 from app.models.enrollment import Enrollment  # noqa: F401
 from app.models.lecturer import Lecturer  # noqa: F401
+from app.models.refresh_token import RefreshToken  # noqa: F401
 from app.models.semester import Semester  # noqa: F401
 from app.models.student import Student  # noqa: F401
 from app.models.user import User  # noqa: F401

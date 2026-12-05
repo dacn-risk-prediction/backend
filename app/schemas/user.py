@@ -90,15 +90,19 @@ class UserLogin(BaseModel):
 
 
 class Token(BaseModel):
-    """Schema for authentication token response."""
-    access_token: str = Field(..., description="Short-lived JWT access token")
-    refresh_token: str = Field(..., description="Long-lived JWT refresh token")
+    """Schema for authentication token response (refresh token is set via HttpOnly cookie)."""
+    access_token: str = Field(..., description="Short-lived in-memory JWT access token")
     token_type: str = Field(default="bearer", description="Token type")
+    expires_in: int = Field(..., description="Access token lifetime in seconds")
 
 
-class TokenRefreshRequest(BaseModel):
-    """Schema for requesting a new token pair via refresh token."""
-    refresh_token: str = Field(..., description="Valid long-lived JWT refresh token")
+class LogoutResponse(BaseModel):
+    """Schema for logout confirmation response."""
+    message: str = Field(..., description="Human-readable logout confirmation")
+    revoked_sessions: int | None = Field(
+        default=None,
+        description="Number of active refresh token sessions revoked (returned by logout-all)",
+    )
 
 
 class TokenPayload(BaseModel):
@@ -106,3 +110,5 @@ class TokenPayload(BaseModel):
     sub: str | None = None
     role: str | None = None
     type: str | None = None
+    jti: str | None = None
+    fid: str | None = None

@@ -19,6 +19,9 @@ SEMESTER_DEADLINE_MIGRATION_PATH = (
 APPOINTMENT_CREATOR_MIGRATION_PATH = (
     BACKEND_ROOT / "alembic" / "versions" / "d4e7f1a29b3c_add_created_by_to_advising_appointments.py"
 )
+REFRESH_TOKENS_MIGRATION_PATH = (
+    BACKEND_ROOT / "alembic" / "versions" / "e9f2a4c71b8d_add_refresh_tokens_table.py"
+)
 
 
 def _load_migration(path: Path, name: str):
@@ -33,7 +36,66 @@ def test_alembic_has_single_head_at_latest_revision() -> None:
     cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["d4e7f1a29b3c"]
+    assert script.get_heads() == ["e9f2a4c71b8d"]
+
+
+def test_refresh_tokens_migration_upgrade_and_downgrade() -> None:
+    """Verify refresh_tokens table + indexes are created and dropped idempotently."""
+    engine = sa.create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                """
+                CREATE TABLE users (
+                    id VARCHAR(36) PRIMARY KEY,
+                    user_code VARCHAR(50) NOT NULL,
+                    name VARCHAR(255) NOT NULL,
+                    email VARCHAR(255) NOT NULL,
+                    password_hash VARCHAR(255) NOT NULL,
+                    role VARCHAR(50) NOT NULL
+                )
+                """
+            )
+        )
+        migration = _load_migration(REFRESH_TOKENS_MIGRATION_PATH, "refresh_tokens_migration")
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx) as ops:
+            migration.op = ops
+            migration.upgrade()
+            # Calling upgrade again must be idempotent
+            migration.upgrade()
+
+        inspector = sa.inspect(conn)
+        assert "refresh_tokens" in inspector.get_table_names()
+        cols = {c["name"] for c in inspector.get_columns("refresh_tokens")}
+        assert {
+            "jti",
+            "family_id",
+            "user_id",
+            "token_hash",
+            "created_at",
+            "expires_at",
+            "revoked_at",
+            "replaced_by_jti",
+            "user_agent",
+            "ip_address",
+        }.issubset(cols)
+        idx_names = {idx["name"] for idx in inspector.get_indexes("refresh_tokens")}
+        assert {
+            "ix_refresh_tokens_family_id",
+            "ix_refresh_tokens_user_id",
+            "ix_refresh_tokens_token_hash",
+            "ix_refresh_tokens_expires_at",
+        }.issubset(idx_names)
+
+        with Operations.context(ctx) as ops:
+            migration.op = ops
+            migration.downgrade()
+            # Calling downgrade again must also be idempotent
+            migration.downgrade()
+
+        assert "refresh_tokens" not in sa.inspect(conn).get_table_names()
+    engine.dispose()
 
 
 def test_appointment_creator_migration_upgrade_and_downgrade() -> None:

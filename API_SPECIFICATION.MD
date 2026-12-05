@@ -50,13 +50,13 @@ The system utilizes **JWT (JSON Web Token)** authentication with token separatio
 
 ### Token Types & Storage
 
-| Token Type              | Lifespan             | Recommended Storage                     | Purpose                                                  |
-| ----------------------- | -------------------- | --------------------------------------- | -------------------------------------------------------- |
-| **Access Token**  | Short-lived (30 min) | Memory / State / Cookie                 | Sent in `Authorization` header for protected endpoints |
-| **Refresh Token** | Long-lived (7 days)  | `localStorage` or `HttpOnly Cookie` | Used to obtain a fresh access token without re-login     |
+| Token Type              | Lifespan             | Storage Mechanism                              | Purpose                                                                |
+| ----------------------- | -------------------- | ---------------------------------------------- | ---------------------------------------------------------------------- |
+| **Access Token**  | Short-lived (15 min) | **In-Memory RAM only** (never `localStorage`)  | Sent in `Authorization: Bearer <token>` header for protected endpoints |
+| **Refresh Token** | Long-lived (7 days)  | **`HttpOnly; Secure; SameSite=Lax` Cookie** (`Path=/api/v1/auth`) | Managed by browser only; single-use rotation + DB reuse detection |
 
 > [!IMPORTANT]
-> **Allowlist RBAC**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, and `GET /health` are public. Every endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
+> **Allowlist RBAC & CSRF**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, and `GET /health` do not require a Bearer Access Token. Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`) require the custom CSRF header `X-Requested-With: XMLHttpRequest` and validate `Origin` against `BACKEND_CORS_ORIGINS`. Every other endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
 
 ### Authorization Header
 
@@ -178,36 +178,64 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   >
 - **Response (`200 OK`)**:
 
+  Sets `Set-Cookie: refresh_token=<jwt>; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=604800` and returns only the short-lived access token in JSON:
+
   ```json
   {
     "access_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "token_type": "bearer"
+    "token_type": "bearer",
+    "expires_in": 900
   }
   ```
 - **Error Codes**: `401 Unauthorized` (incorrect credentials), `422 Unprocessable Content` (invalid JSON, email, or missing body), `429 Too Many Requests` (rate limit: 10 requests / 60s per IP).
 
 ---
 
-#### 2. Rotate Refresh Token
+#### 2. Rotate Refresh Token (Silent Refresh)
 
 - **Endpoint**: `POST /api/v1/auth/refresh`
-- **Auth Required**: No
-- **Request Body**:
-  ```json
-  {
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsIn..."
-  }
-  ```
+- **Auth Required**: `HttpOnly` cookie `refresh_token` (`withCredentials: true`, no JSON body)
+- **Required Headers**: `X-Requested-With: XMLHttpRequest` (CSRF protection)
+- **Behavior**: Enforces stateful single-use rotation in DB (`refresh_tokens`). Replaying an already-rotated or revoked refresh token immediately revokes the entire session `family_id`, clears the cookie, and returns `401 Unauthorized`.
 - **Response (`200 OK`)**:
+  Sets a rotated `Set-Cookie: refresh_token=<new_jwt>; ...` and returns:
   ```json
   {
     "access_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "token_type": "bearer"
+    "token_type": "bearer",
+    "expires_in": 900
   }
   ```
-- **Error Codes**: `401 Unauthorized` (expired or invalid refresh token), `429 Too Many Requests` (rate limit: 20 requests / 60s per IP).
+- **Error Codes**: `401 Unauthorized` (missing/expired/revoked/reused refresh cookie; server clears stale cookie), `403 Forbidden` (missing `X-Requested-With` or disallowed `Origin`), `429 Too Many Requests` (rate limit: 20 requests / 60s per IP).
+
+---
+
+#### 3. Logout Current Session
+
+- **Endpoint**: `POST /api/v1/auth/logout`
+- **Auth Required**: `HttpOnly` cookie `refresh_token` (`withCredentials: true`)
+- **Required Headers**: `X-Requested-With: XMLHttpRequest` (CSRF protection)
+- **Response (`200 OK`)**: Revokes the current session `family_id` in DB, clears the `HttpOnly` cookie, and returns:
+  ```json
+  {
+    "message": "Logged out successfully",
+    "revoked_sessions": null
+  }
+  ```
+
+---
+
+#### 4. Logout All Devices
+
+- **Endpoint**: `POST /api/v1/auth/logout-all`
+- **Auth Required**: Yes (`Bearer <access_token>`)
+- **Response (`200 OK`)**: Revokes every active refresh token family for the authenticated user across all devices and clears the current browser cookie:
+  ```json
+  {
+    "message": "Logged out from all sessions",
+    "revoked_sessions": 2
+  }
+  ```
 
 ---
 
@@ -1812,17 +1840,18 @@ export interface ApiErrorResponse {
 // ==========================================
 export interface TokenResponse {
   access_token: string;
-  refresh_token: string;
   token_type: string;
+  expires_in: number;
+}
+
+export interface LogoutResponse {
+  message: string;
+  revoked_sessions?: number | null;
 }
 
 export interface LoginPayload {
   email: string;
   password: string;
-}
-
-export interface RefreshTokenPayload {
-  refresh_token: string;
 }
 
 // ==========================================
@@ -2691,113 +2720,154 @@ export interface MarkReadResponse {
 
 ---
 
-## 6. Axios API Client Example with Token Refresh
+## 6. Frontend Auth Architecture (In-Memory Access Token + HttpOnly Refresh Cookie)
 
-Here is a drop-in Axios setup with interceptors that automatically attach the bearer token and rotate expired tokens:
+No tokens are ever stored in `localStorage` or `sessionStorage`.
+
+### Option A Proxy Setup (Vercel Rewrite + Vite Dev Proxy)
+
+Proxy only `/api/v1/auth/*` through the Frontend origin so the `HttpOnly` refresh cookie is **First-Party (`SameSite=Lax`)** and works across Chrome, Safari, iOS, and Incognito, while heavy ML/AI endpoints call Render directly with the in-memory Bearer token:
+
+```json
+// vercel.json (Frontend repo root)
+{
+  "rewrites": [
+    {
+      "source": "/api/v1/auth/:path*",
+      "destination": "https://backend-tfin.onrender.com/api/v1/auth/:path*"
+    }
+  ]
+}
+```
+
+```typescript
+// vite.config.ts (local dev proxy)
+export default defineConfig({
+  server: {
+    proxy: {
+      '/api/v1/auth': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+      },
+    },
+  },
+});
+```
+
+### In-Memory Token Store & Axios Client
+
+```typescript
+// src/services/tokenStore.ts (RAM only — never persisted to localStorage)
+let accessToken: string | null = null;
+
+export const getAccessToken = (): string | null => accessToken;
+export const setAccessToken = (token: string | null): void => {
+  accessToken = token;
+};
+export const clearAccessToken = (): void => {
+  accessToken = null;
+};
+```
 
 ```typescript
 // src/services/apiClient.ts
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
-import type { TokenResponse } from '../types/api';
+import type { LogoutResponse, TokenResponse } from '../types/api';
+import { clearAccessToken, getAccessToken, setAccessToken } from './tokenStore';
 
-const BASE_URL = 'http://localhost:8000/api/v1';
+// Heavy APIs call Render directly with Bearer token; auth calls go through same-origin rewrite
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+const AUTH_BASE_URL = '/api/v1/auth';
+
+export const authClient = axios.create({
+  baseURL: AUTH_BASE_URL,
+  withCredentials: true,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  },
+});
 
 export const apiClient = axios.create({
-  baseURL: BASE_URL,
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Request Interceptor: Attach Access Token
+// Multi-tab logout synchronization
+const authChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('auth') : null;
+authChannel?.addEventListener('message', (event) => {
+  if (event.data === 'LOGOUT') {
+    clearAccessToken();
+    window.location.href = '/login';
+  }
+});
+
+// Singleton refresh promise prevents duplicate rotation races (including React StrictMode double-mount)
+let refreshPromise: Promise<string> | null = null;
+
+export async function silentRefresh(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = authClient
+      .post<TokenResponse>('/refresh')
+      .then(({ data }) => {
+        setAccessToken(data.access_token);
+        return data.access_token;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await authClient.post<LogoutResponse>('/logout');
+  } finally {
+    clearAccessToken();
+    authChannel?.postMessage('LOGOUT');
+  }
+}
+
+// Request Interceptor: Attach in-memory Access Token
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    const accessToken = localStorage.getItem('access_token');
-    if (accessToken && config.headers) {
-      config.headers.Authorization = `Bearer ${accessToken}`;
+    const token = getAccessToken();
+    if (token && config.headers) {
+      config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Response Interceptor: Handle 401 & Auto-Refresh Token
-let isRefreshing = false;
-let failedQueue: Array<{
-  resolve: (value?: unknown) => void;
-  reject: (reason?: unknown) => void;
-}> = [];
-
-const processQueue = (error: AxiosError | null, token: string | null = null) => {
-  failedQueue.forEach((promise) => {
-    if (error) {
-      promise.reject(error);
-    } else {
-      promise.resolve(token);
-    }
-  });
-  failedQueue = [];
-};
-
+// Response Interceptor: Handle 401 via singleton silentRefresh()
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    // Avoid infinite loop on auth endpoints
     if (
       error.response?.status === 401 &&
+      originalRequest &&
       !originalRequest._retry &&
       !originalRequest.url?.includes('/auth/login') &&
-      !originalRequest.url?.includes('/auth/refresh')
+      !originalRequest.url?.includes('/auth/refresh') &&
+      !originalRequest.url?.includes('/auth/logout')
     ) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            if (originalRequest.headers) {
-              originalRequest.headers.Authorization = `Bearer ${token}`;
-            }
-            return apiClient(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
-
-      const refreshToken = localStorage.getItem('refresh_token');
-      if (!refreshToken) {
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        window.location.href = '/login';
-        return Promise.reject(error);
-      }
-
       try {
-        const { data } = await axios.post<TokenResponse>(`${BASE_URL}/auth/refresh`, {
-          refresh_token: refreshToken,
-        });
-
-        localStorage.setItem('access_token', data.access_token);
-        localStorage.setItem('refresh_token', data.refresh_token);
-
-        apiClient.defaults.headers.common.Authorization = `Bearer ${data.access_token}`;
+        const newToken = await silentRefresh();
         if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${data.access_token}`;
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
         }
-
-        processQueue(null, data.access_token);
         return apiClient(originalRequest);
       } catch (refreshError) {
-        processQueue(refreshError as AxiosError, null);
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
+        clearAccessToken();
         window.location.href = '/login';
         return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
       }
     }
 

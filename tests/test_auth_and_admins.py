@@ -1,12 +1,25 @@
-"""Tests for authentication, token type separation, admin routes, and global exceptions."""
+"""Tests for authentication, HttpOnly refresh cookies, rotation/reuse detection, admin routes, and exceptions."""
 
 from fastapi import status
 from fastapi.testclient import TestClient
+import pytest
 
 from app.api.deps import get_current_admin
+from app.core.config import Settings, settings
 from app.core.exceptions import EntityNotFoundError
 from app.main import app
 from tests.conftest import auth_headers
+
+CSRF_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
+
+
+def _set_refresh_cookie_on_client(client: TestClient, token_value: str) -> None:
+    client.cookies.clear()
+    client.cookies.set(
+        settings.REFRESH_COOKIE_NAME,
+        token_value,
+        path=settings.REFRESH_COOKIE_PATH,
+    )
 
 
 def test_login_refresh_and_token_confusion_prevention(
@@ -15,7 +28,7 @@ def test_login_refresh_and_token_confusion_prevention(
 ) -> None:
     student_user = seeded_entities["student_user"]
 
-    # Login succeeds with valid credentials
+    # Login succeeds with valid credentials, returns access_token in JSON and refresh_token in HttpOnly cookie
     res = client.post(
         "/api/v1/auth/login",
         json={"email": "student1@hcmut.edu.vn", "password": "Password123!"},
@@ -24,7 +37,17 @@ def test_login_refresh_and_token_confusion_prevention(
     tokens = res.json()
     assert tokens["token_type"] == "bearer"
     assert tokens["access_token"]
-    assert tokens["refresh_token"]
+    assert tokens["expires_in"] == settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    assert "refresh_token" not in tokens
+
+    set_cookie_header = res.headers.get("set-cookie", "")
+    assert f"{settings.REFRESH_COOKIE_NAME}=" in set_cookie_header
+    assert "httponly" in set_cookie_header.lower()
+    assert f"path={settings.REFRESH_COOKIE_PATH}".lower() in set_cookie_header.lower()
+    assert f"samesite={settings.REFRESH_COOKIE_SAMESITE}".lower() in set_cookie_header.lower()
+
+    refresh_cookie_value = res.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert refresh_cookie_value
 
     # Access token works for /users/me
     me_res = client.get(
@@ -37,24 +60,26 @@ def test_login_refresh_and_token_confusion_prevention(
     # Refresh token MUST be rejected as a Bearer access token
     confused_me = client.get(
         "/api/v1/users/me",
-        headers={"Authorization": f"Bearer {tokens['refresh_token']}"},
+        headers={"Authorization": f"Bearer {refresh_cookie_value}"},
     )
     assert confused_me.status_code == status.HTTP_401_UNAUTHORIZED
 
-    # Access token MUST be rejected at /auth/refresh
-    confused_refresh = client.post(
-        "/api/v1/auth/refresh",
-        json={"refresh_token": tokens["access_token"]},
-    )
+    # Access token stuffed into refresh cookie MUST be rejected at /auth/refresh and cleared
+    _set_refresh_cookie_on_client(client, tokens["access_token"])
+    confused_refresh = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
     assert confused_refresh.status_code == status.HTTP_401_UNAUTHORIZED
+    assert "max-age=0" in confused_refresh.headers.get("set-cookie", "").lower()
 
-    # Valid refresh token rotates pair
-    refreshed = client.post(
-        "/api/v1/auth/refresh",
-        json={"refresh_token": tokens["refresh_token"]},
-    )
+    # Valid refresh cookie rotates both access token and refresh cookie
+    _set_refresh_cookie_on_client(client, refresh_cookie_value)
+    refreshed = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
     assert refreshed.status_code == status.HTTP_200_OK
-    assert refreshed.json()["access_token"]
+    refreshed_body = refreshed.json()
+    assert refreshed_body["access_token"]
+    assert "refresh_token" not in refreshed_body
+    rotated_cookie_value = refreshed.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert rotated_cookie_value
+    assert rotated_cookie_value != refresh_cookie_value
 
     # Swagger OAuth2 Authorize form-urlencoded login (username=email, password) also succeeds
     form_res = client.post(
@@ -63,6 +88,149 @@ def test_login_refresh_and_token_confusion_prevention(
     )
     assert form_res.status_code == status.HTTP_200_OK
     assert form_res.json()["access_token"]
+    assert form_res.cookies.get(settings.REFRESH_COOKIE_NAME)
+
+
+def test_refresh_cookie_csrf_protection_and_origin_validation(
+    client: TestClient,
+    seeded_entities: dict[str, object],
+) -> None:
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "student1@hcmut.edu.vn", "password": "Password123!"},
+    )
+    assert login_res.status_code == status.HTTP_200_OK
+    r1 = login_res.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert r1
+
+    # 1. Missing X-Requested-With header is rejected with 403 and does NOT wipe victim's cookie
+    no_csrf = client.post("/api/v1/auth/refresh")
+    assert no_csrf.status_code == status.HTTP_403_FORBIDDEN
+    assert no_csrf.json()["error"]["code"] == "CSRF_HEADER_MISSING"
+    assert "set-cookie" not in no_csrf.headers
+
+    # 2. Disallowed cross-site Origin is rejected with 403 even with X-Requested-With
+    bad_origin = client.post(
+        "/api/v1/auth/refresh",
+        headers={**CSRF_HEADERS, "Origin": "https://evil-attacker.example"},
+    )
+    assert bad_origin.status_code == status.HTTP_403_FORBIDDEN
+    assert bad_origin.json()["error"]["code"] == "CSRF_ORIGIN_FORBIDDEN"
+
+    # 3. Missing CSRF header on /auth/logout is also blocked (prevents logout-CSRF)
+    bad_logout = client.post("/api/v1/auth/logout")
+    assert bad_logout.status_code == status.HTTP_403_FORBIDDEN
+    assert bad_logout.json()["error"]["code"] == "CSRF_HEADER_MISSING"
+
+    # 4. Allowed Origin + X-Requested-With succeeds using the intact cookie
+    allowed_origin = settings.BACKEND_CORS_ORIGINS[0]
+    ok_res = client.post(
+        "/api/v1/auth/refresh",
+        headers={**CSRF_HEADERS, "Origin": allowed_origin},
+    )
+    assert ok_res.status_code == status.HTTP_200_OK
+    assert ok_res.json()["access_token"]
+
+
+def test_refresh_token_reuse_detection_revokes_entire_family(
+    client: TestClient,
+    seeded_entities: dict[str, object],
+) -> None:
+    # Login creates token family with R1
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "student1@hcmut.edu.vn", "password": "Password123!"},
+    )
+    assert login_res.status_code == status.HTTP_200_OK
+    r1 = login_res.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert r1
+
+    # Legitimate refresh rotates R1 -> R2
+    r2_res = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+    assert r2_res.status_code == status.HTTP_200_OK
+    r2 = r2_res.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert r2 and r2 != r1
+
+    # Attacker replays already-used R1 -> 401 + cookie cleared + entire family revoked in DB
+    _set_refresh_cookie_on_client(client, r1)
+    replay_res = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+    assert replay_res.status_code == status.HTTP_401_UNAUTHORIZED
+    assert "reuse detected" in replay_res.json()["detail"].lower()
+    assert "max-age=0" in replay_res.headers.get("set-cookie", "").lower()
+
+    # Subsequent attempt with legitimate R2 MUST also fail because the whole family was revoked
+    _set_refresh_cookie_on_client(client, r2)
+    victim_res = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+    assert victim_res.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_logout_and_logout_all_revoke_sessions_in_db(
+    client: TestClient,
+    seeded_entities: dict[str, object],
+) -> None:
+    # Session A (Device 1)
+    login_a = client.post(
+        "/api/v1/auth/login",
+        json={"email": "student1@hcmut.edu.vn", "password": "Password123!"},
+    )
+    assert login_a.status_code == status.HTTP_200_OK
+    cookie_a = login_a.cookies.get(settings.REFRESH_COOKIE_NAME)
+    access_a = login_a.json()["access_token"]
+    assert cookie_a
+
+    # Session B (Device 2)
+    client.cookies.clear()
+    login_b = client.post(
+        "/api/v1/auth/login",
+        json={"email": "student1@hcmut.edu.vn", "password": "Password123!"},
+    )
+    assert login_b.status_code == status.HTTP_200_OK
+    cookie_b = login_b.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert cookie_b and cookie_b != cookie_a
+
+    # Logout Session A -> clears cookie and revokes Session A in DB only
+    _set_refresh_cookie_on_client(client, cookie_a)
+    logout_res = client.post("/api/v1/auth/logout", headers=CSRF_HEADERS)
+    assert logout_res.status_code == status.HTTP_200_OK
+    assert "max-age=0" in logout_res.headers.get("set-cookie", "").lower()
+
+    # Session A refresh token can no longer be used
+    _set_refresh_cookie_on_client(client, cookie_a)
+    assert client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS).status_code == status.HTTP_401_UNAUTHORIZED
+
+    # Session B is still valid and rotates to cookie_b2
+    _set_refresh_cookie_on_client(client, cookie_b)
+    b_refresh = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+    assert b_refresh.status_code == status.HTTP_200_OK
+    cookie_b2 = b_refresh.cookies.get(settings.REFRESH_COOKIE_NAME)
+    assert cookie_b2
+
+    # Logout-all revokes remaining Session B across all devices
+    logout_all_res = client.post(
+        "/api/v1/auth/logout-all",
+        headers={"Authorization": f"Bearer {access_a}"},
+    )
+    assert logout_all_res.status_code == status.HTTP_200_OK
+    assert logout_all_res.json()["revoked_sessions"] >= 1
+    assert "max-age=0" in logout_all_res.headers.get("set-cookie", "").lower()
+
+    _set_refresh_cookie_on_client(client, cookie_b2)
+    assert client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS).status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_cookie_security_validation_rejects_samesite_none_without_secure() -> None:
+    cfg = Settings(
+        ENVIRONMENT="development",
+        REFRESH_COOKIE_SAMESITE="none",
+        REFRESH_COOKIE_SECURE=False,
+    )
+    with pytest.raises(RuntimeError, match="REFRESH_COOKIE_SECURE=true"):
+        cfg.validate_security()
+
+    # Default auto-secure enables Secure=True in production and for SameSite=none
+    assert Settings(ENVIRONMENT="production", REFRESH_COOKIE_SECURE=None).refresh_cookie_secure_effective is True
+    assert Settings(ENVIRONMENT="development", REFRESH_COOKIE_SAMESITE="none", REFRESH_COOKIE_SECURE=None).refresh_cookie_secure_effective is True
+    assert Settings(ENVIRONMENT="development", REFRESH_COOKIE_SAMESITE="lax", REFRESH_COOKIE_SECURE=None).refresh_cookie_secure_effective is False
 
 
 def test_current_admin_dependency_enforces_role(seeded_entities: dict[str, object]) -> None:
@@ -178,15 +346,12 @@ def test_global_app_exception_handler(client: TestClient) -> None:
     assert nf_body["detail"] == "Not Found"
     assert nf_body["error"]["code"] == "NOT_FOUND"
 
-    # RequestValidationError (422) preserves detail list + structured error.details
-    val_res = client.post("/api/v1/auth/refresh", json={})
-    assert val_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    val_body = val_res.json()
-    assert isinstance(val_body["detail"], list)
-    assert val_body["error"]["code"] == "VALIDATION_ERROR"
-    assert val_body["error"]["details"][0]["field"] == "body.refresh_token"
+    # Missing refresh cookie at /auth/refresh returns structured 401 envelope
+    missing_cookie_res = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+    assert missing_cookie_res.status_code == status.HTTP_401_UNAUTHORIZED
+    assert missing_cookie_res.json()["error"]["code"] == "UNAUTHORIZED"
 
-    # /auth/login custom credential parser also routes through RequestValidationError handler
+    # /auth/login custom credential parser routes through RequestValidationError (422) handler
     login_val_res = client.post("/api/v1/auth/login", json={})
     assert login_val_res.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     login_val_body = login_val_res.json()

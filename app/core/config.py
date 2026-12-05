@@ -1,6 +1,7 @@
 import logging
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -16,11 +17,21 @@ class Settings(BaseSettings):
     # PostgreSQL (Neon) synchronous database URL
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/risk_warning_db"
 
-    # Security & Auth (Dual-Token Architecture)
+    # Security & Auth (Dual-Token Architecture: In-Memory Access + HttpOnly Refresh Cookie)
     SECRET_KEY: str = DEFAULT_DEV_SECRET_KEY
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30  # 30 minutes short-lived access token
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7    # 7 days long-lived refresh token
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)  # Short-lived in-memory access token
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)     # Long-lived HttpOnly cookie refresh token
+
+    # HttpOnly Refresh Cookie configuration
+    # Option A (Vercel rewrite for /api/v1/auth/*): SameSite=lax (default; works on Safari/iOS/Incognito)
+    # Option B (Direct cross-site Vercel -> Render): SameSite=none (requires Secure=true)
+    # Option C (Shared custom domain): SameSite=lax + REFRESH_COOKIE_DOMAIN=.yourdomain.com
+    REFRESH_COOKIE_NAME: str = "refresh_token"
+    REFRESH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    REFRESH_COOKIE_SECURE: bool | None = None
+    REFRESH_COOKIE_DOMAIN: str | None = None
+    REFRESH_COOKIE_PATH: str = "/api/v1/auth"
 
     # CORS origins for Frontend
     BACKEND_CORS_ORIGINS: list[str] = [
@@ -40,6 +51,37 @@ class Settings(BaseSettings):
     GEMINI_THINKING_LEVEL: str = "minimal"
     GEMINI_TIMEOUT_SECONDS: float = 5.0
     AI_ADVICE_CACHE_TTL_DAYS: int = 7
+
+    @field_validator("REFRESH_COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def _normalize_cookie_samesite(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("REFRESH_COOKIE_DOMAIN", mode="before")
+    @classmethod
+    def _normalize_cookie_domain(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("REFRESH_COOKIE_SECURE", mode="before")
+    @classmethod
+    def _normalize_cookie_secure(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @property
+    def refresh_cookie_secure_effective(self) -> bool:
+        """Resolve effective Secure flag for refresh cookie (auto-True in production or SameSite=none)."""
+        if self.REFRESH_COOKIE_SECURE is not None:
+            return self.REFRESH_COOKIE_SECURE
+        return (
+            self.ENVIRONMENT.strip().lower() == "production"
+            or self.REFRESH_COOKIE_SAMESITE == "none"
+        )
 
     @property
     def gemini_api_keys(self) -> list[str]:
@@ -68,6 +110,20 @@ class Settings(BaseSettings):
         elif is_default:
             logger.warning(
                 "Using default development SECRET_KEY. Set SECRET_KEY in .env before deploying."
+            )
+
+        if self.REFRESH_COOKIE_SAMESITE == "none" and not self.refresh_cookie_secure_effective:
+            raise RuntimeError(
+                "Invalid cookie security configuration: REFRESH_COOKIE_SAMESITE='none' "
+                "requires REFRESH_COOKIE_SECURE=true."
+            )
+        if (
+            self.ENVIRONMENT.strip().lower() == "production"
+            and not self.refresh_cookie_secure_effective
+        ):
+            logger.warning(
+                "REFRESH_COOKIE_SECURE is disabled while ENVIRONMENT=production. "
+                "Only use this for local HTTP testing; never deploy over plain HTTP."
             )
 
     model_config = SettingsConfigDict(

@@ -74,9 +74,9 @@ from app.schemas.student import (
     StudentUpdate,
 )
 from app.schemas.user import (
+    LogoutResponse,
     Token,
     TokenPayload,
-    TokenRefreshRequest,
     UserBase,
     UserCreate,
     UserLogin,
@@ -151,9 +151,9 @@ __all__ = [
     "StudentResponse",
     "StudentUpdate",
     # User & Auth
+    "LogoutResponse",
     "Token",
     "TokenPayload",
-    "TokenRefreshRequest",
     "UserBase",
     "UserCreate",
     "UserLogin",
