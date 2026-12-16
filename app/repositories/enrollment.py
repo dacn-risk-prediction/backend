@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.academic_class import AcademicClass
@@ -20,6 +20,38 @@ class EnrollmentRepository:
         """Fetch enrollment by primary key UUID."""
         statement = select(Enrollment).where(Enrollment.id == enrollment_id)
         return db.scalar(statement)
+
+    def has_graded_enrollments_for_class(self, db: Session, class_id: str) -> bool:
+        """Return True if any enrollment in the class already has finalized/official grade data."""
+        statement = (
+            select(Enrollment.id)
+            .where(
+                Enrollment.class_id == class_id,
+                or_(
+                    Enrollment.final_score.is_not(None),
+                    Enrollment.gpa_4.is_not(None),
+                    Enrollment.passed.is_not(None),
+                ),
+            )
+            .limit(1)
+        )
+        return db.scalar(statement) is not None
+
+    def has_graded_enrollments_for_student(self, db: Session, student_id: str) -> bool:
+        """Return True if any enrollment for the student already has finalized/official grade data."""
+        statement = (
+            select(Enrollment.id)
+            .where(
+                Enrollment.student_id == student_id,
+                or_(
+                    Enrollment.final_score.is_not(None),
+                    Enrollment.gpa_4.is_not(None),
+                    Enrollment.passed.is_not(None),
+                ),
+            )
+            .limit(1)
+        )
+        return db.scalar(statement) is not None
 
     def get_by_student_and_class(
         self,

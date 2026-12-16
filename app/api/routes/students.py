@@ -3,13 +3,14 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
 from app.core.exceptions import (
+    BusinessRuleError,
     EntityAlreadyExistsError,
     EntityNotFoundError,
     ForbiddenError,
 )
 from app.core.security import ROLE_ADMIN, ROLE_LECTURER, ROLE_STUDENT
 from app.models.user import User
-from app.repositories import academic_class_repo, student_repo
+from app.repositories import academic_class_repo, enrollment_repo, student_repo
 from app.schemas.student import (
     StudentAcademicSummaryResponse,
     StudentCreate,
@@ -167,9 +168,14 @@ def update_student(
     summary="Delete a student record (Admin)",
 )
 def delete_student(student_id: str, current_admin: CurrentAdmin, db: SessionDep):
-    """Delete a student record by student ID."""
+    """Delete a student record by student ID (blocked if official/graded enrollments already exist)."""
     student = student_repo.get_by_student_id(db, student_id)
     if not student:
         raise EntityNotFoundError(f"Student '{student_id}' not found")
+    if enrollment_repo.has_graded_enrollments_for_student(db, student_id):
+        raise BusinessRuleError(
+            f"Cannot delete student '{student_id}' because official graded enrollment records exist.",
+            error_code="GRADED_ENROLLMENTS_EXIST",
+        )
     student_repo.remove(db, student_id=student_id)
     return None

@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentAdmin, CurrentUser, SessionDep
-from app.core.exceptions import EntityAlreadyExistsError, EntityNotFoundError
-from app.repositories import academic_class_repo
+from app.core.exceptions import BusinessRuleError, EntityAlreadyExistsError, EntityNotFoundError
+from app.repositories import academic_class_repo, enrollment_repo
 from app.schemas.academic_class import (
     AcademicClassCreate,
     AcademicClassDetailResponse,
@@ -100,9 +100,14 @@ def update_class(
     summary="Delete a class (Admin)",
 )
 def delete_class(class_id: str, current_admin: CurrentAdmin, db: SessionDep):
-    """Delete a class by its unique ID."""
+    """Delete a class by its unique ID (blocked if official/graded enrollments already exist)."""
     cls = academic_class_repo.get_by_id(db, class_id)
     if not cls:
         raise EntityNotFoundError(f"Class '{class_id}' not found")
+    if enrollment_repo.has_graded_enrollments_for_class(db, class_id):
+        raise BusinessRuleError(
+            f"Cannot delete class '{class_id}' because it already has graded enrollment records.",
+            error_code="GRADED_ENROLLMENTS_EXIST",
+        )
     academic_class_repo.remove(db, class_id=class_id)
     return None

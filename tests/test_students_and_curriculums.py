@@ -5,10 +5,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import ROLE_STUDENT, get_password_hash
+from app.models.academic_class import AcademicClass
 from app.models.course import Course
 from app.models.curriculum import Curriculum, KnowledgeBlock, ProgramStructure
 from app.models.enrollment import Enrollment
 from app.models.semester import Semester
+from app.models.student import Student
 from app.models.user import User
 from tests.conftest import auth_headers
 
@@ -233,3 +235,79 @@ def test_student_summary_deduplicates_retaken_improved_courses_and_handles_null_
     assert data["passed_courses_count"] == 1
     assert data["cumulative_gpa"] == 4.0
     assert len(data["semester_gpas"]) == 2
+
+
+def test_delete_class_and_student_blocked_when_graded_enrollments_exist(
+    client: TestClient,
+    db_session: Session,
+    seeded_entities: dict[str, object],
+) -> None:
+    admin_headers = auth_headers(seeded_entities["admin_user"])
+    student = seeded_entities["student"]
+    academic_class = seeded_entities["academic_class"]
+
+    # 1. Seed a graded enrollment on existing class & student -> deleting either MUST be blocked (400)
+    graded_enr = Enrollment(
+        student_id=student.student_id,
+        class_id=academic_class.class_id,
+        course_code="CO2017",
+        semester_code="HK261",
+        final_score=8.0,
+        gpa_4=3.5,
+        passed=True,
+        status="Completed",
+    )
+    db_session.add(graded_enr)
+    db_session.commit()
+
+    cls_blocked = client.delete(f"/api/v1/classes/{academic_class.class_id}", headers=admin_headers)
+    assert cls_blocked.status_code == status.HTTP_400_BAD_REQUEST
+    assert cls_blocked.json()["error"]["code"] == "GRADED_ENROLLMENTS_EXIST"
+
+    stu_blocked = client.delete(f"/api/v1/students/{student.student_id}", headers=admin_headers)
+    assert stu_blocked.status_code == status.HTTP_400_BAD_REQUEST
+    assert stu_blocked.json()["error"]["code"] == "GRADED_ENROLLMENTS_EXIST"
+
+    # 2. Newly created / ungraded draft class & test student CAN be deleted cleanly (204)
+    draft_user = User(
+        user_code="2698888",
+        name="Draft Student",
+        email="draft2698888@hcmut.edu.vn",
+        password_hash=get_password_hash("Password123!"),
+        role=ROLE_STUDENT,
+    )
+    db_session.add(draft_user)
+    db_session.flush()
+    draft_student = Student(
+        student_id="2698888",
+        user_id=draft_user.id,
+        cohort="K26",
+        major="Khoa hoc May tinh",
+    )
+    draft_class = AcademicClass(
+        class_id="HK261_CO2017_L99",
+        class_group="L99",
+        course_code="CO2017",
+        semester_code="HK261",
+        lecturer_id=seeded_entities["lecturer"].lecturer_id,
+    )
+    db_session.add_all([draft_student, draft_class])
+    db_session.flush()
+    ungraded_enr = Enrollment(
+        student_id=draft_student.student_id,
+        class_id=draft_class.class_id,
+        course_code="CO2017",
+        semester_code="HK261",
+        status="enrolled",
+    )
+    db_session.add(ungraded_enr)
+    db_session.commit()
+
+    assert (
+        client.delete(f"/api/v1/classes/{draft_class.class_id}", headers=admin_headers).status_code
+        == status.HTTP_204_NO_CONTENT
+    )
+    assert (
+        client.delete(f"/api/v1/students/{draft_student.student_id}", headers=admin_headers).status_code
+        == status.HTTP_204_NO_CONTENT
+    )
