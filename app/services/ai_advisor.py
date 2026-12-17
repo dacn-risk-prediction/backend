@@ -181,6 +181,11 @@ def build_anonymized_prompt_payload(cf_result: dict[str, Any]) -> dict[str, Any]
                 "shap_value": f.get("shap_value"),
                 "impact": f.get("impact"),
                 "description": f.get("description"),
+                "category": f.get("category"),
+                "label": f.get("label"),
+                "evidence": f.get("evidence"),
+                "contribution_pct": f.get("contribution_pct"),
+                "severity": f.get("severity"),
             }
             for f in shap_factors
         ],

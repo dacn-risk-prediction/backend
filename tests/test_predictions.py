@@ -927,3 +927,132 @@ def test_model_service_timeout_settings_reject_non_positive_values() -> None:
         Settings(MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS=-1.0)
     with pytest.raises(ValidationError):
         Settings(MODEL_SERVICE_CLASS_TIMEOUT_SECONDS=0)
+
+
+def test_prediction_preserves_model_v2_shap_visual_meta_letter_grade_and_overload_scenario(
+    client: TestClient,
+    db_session: Session,
+    seeded_entities: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.ai_advisor import build_anonymized_prompt_payload
+
+    student_user = seeded_entities["student_user"]
+    academic_class = seeded_entities["academic_class"]
+    db_session.add(
+        Enrollment(
+            student_id=student_user.user_code,
+            class_id=academic_class.class_id,
+            course_code="CO2017",
+            semester_code="HK261",
+            status="enrolled",
+        )
+    )
+    db_session.commit()
+
+    rich_shap = [
+        {
+            "feature": "giua_ky",
+            "shap_value": -1.42,
+            "impact": "DECREASE_RISK",
+            "description": "Điểm giữa kỳ (7.0) góp phần giảm nguy cơ rớt môn",
+            "category": "IN_TERM_MARKS",
+            "label": "Điểm giữa kỳ",
+            "evidence": "7.0/10",
+            "contribution_pct": 100.0,
+            "severity": "HIGH",
+        },
+        {
+            "feature": "term_registered_credits",
+            "shap_value": 0.91,
+            "impact": "INCREASE_RISK",
+            "description": "Quá tải học kỳ (đang đăng ký 21 tín chỉ / 7 môn) làm tăng nguy cơ rớt môn",
+            "category": "WORKLOAD",
+            "label": "Quá tải học kỳ",
+            "evidence": "21 tín chỉ / 7 môn",
+            "contribution_pct": 62.5,
+            "severity": "HIGH",
+        },
+        {
+            "feature": "prereq_min_score10",
+            "shap_value": 0.55,
+            "impact": "INCREASE_RISK",
+            "description": "Hổng kiến thức tiên quyết đặc thù (CO1005: 4.5/10) làm tăng nguy cơ rớt môn",
+            "category": "PREREQUISITE",
+            "label": "Hổng kiến thức tiên quyết",
+            "evidence": "CO1005: 4.5/10",
+            "contribution_pct": 37.5,
+            "severity": "MEDIUM",
+        },
+    ]
+
+    mock_course_payload = {
+        "course_code": "CO2017",
+        "semester_code": "HK261",
+        "record_status": None,
+        "fail_probability": 0.42,
+        "predicted_course_fail": 0,
+        "is_at_risk": False,
+        "risk_level": "MEDIUM",
+        "predicted_score10": 6.8,
+        "predicted_gpa4": 2.5,
+        "predicted_letter_grade": "C+",
+        "current_marks": {"quiz": None, "lab": None, "btl": None, "giua_ky": 7.0},
+        "top_shap_factors": rich_shap,
+    }
+    monkeypatch.setattr(model_client, "predict_course", AsyncMock(return_value=mock_course_payload))
+
+    res = client.post(
+        "/api/v1/predictions/course",
+        json={"student_id": student_user.user_code, "course_code": "CO2017"},
+        headers=auth_headers(student_user),
+    )
+    assert res.status_code == status.HTTP_200_OK
+    body = res.json()
+    assert body["predicted_letter_grade"] == "C+"
+    assert len(body["top_shap_factors"]) == 3
+    workload_factor = body["top_shap_factors"][1]
+    assert workload_factor["category"] == "WORKLOAD"
+    assert workload_factor["label"] == "Quá tải học kỳ"
+    assert workload_factor["evidence"] == "21 tín chỉ / 7 môn"
+    assert workload_factor["contribution_pct"] == 62.5
+    assert workload_factor["severity"] == "HIGH"
+
+    # Counterfactual with new 14th scenario SEMESTER_OVERLOAD_RISK preserves rich SHAP & enforces withdraw guard
+    cf_payload = _sample_counterfactual_payload(student_user.user_code)
+    cf_payload["top_shap_factors"] = rich_shap
+    cf_payload["recommendations"].append(
+        {
+            "scenario_code": "SEMESTER_OVERLOAD_RISK",
+            "category": "WARNING",
+            "priority": "HIGH",
+            "title": "Cảnh báo quá tải học kỳ (21 tín chỉ)",
+            "message": "Kỳ này bạn đang đăng ký khối lượng học phần cao (21 tín chỉ).",
+            "targets": {"term_registered_credits": 21, "recommended_max_credits": 18},
+            "linked_shap_features": ["term_registered_credits"],
+            "can_withdraw_hint": True,
+        }
+    )
+    monkeypatch.setattr(
+        model_client, "predict_course_counterfactual", AsyncMock(return_value=cf_payload)
+    )
+
+    cf_res = client.post(
+        "/api/v1/predictions/course/counterfactual",
+        json={"student_id": student_user.user_code, "course_code": "CO2017", "target_goal": "GRADE_B"},
+        headers=auth_headers(student_user),
+    )
+    assert cf_res.status_code == status.HTTP_200_OK
+    cf_body = cf_res.json()
+    assert cf_body["top_shap_factors"][2]["category"] == "PREREQUISITE"
+    assert cf_body["top_shap_factors"][2]["evidence"] == "CO1005: 4.5/10"
+    overload_rec = next(r for r in cf_body["recommendations"] if r["scenario_code"] == "SEMESTER_OVERLOAD_RISK")
+    # HK261 in test fixture has no withdraw_deadline -> backend forces can_withdraw_hint=False
+    assert overload_rec["can_withdraw_hint"] is False
+
+    # Anonymized Gemini prompt preserves structured XAI metadata without leaking student_id
+    prompt_payload = build_anonymized_prompt_payload(cf_body)
+    assert "student_id" not in prompt_payload
+    assert prompt_payload["top_shap_factors"][1]["category"] == "WORKLOAD"
+    assert prompt_payload["top_shap_factors"][1]["evidence"] == "21 tín chỉ / 7 môn"
+    assert prompt_payload["top_shap_factors"][1]["severity"] == "HIGH"

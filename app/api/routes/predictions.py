@@ -321,7 +321,7 @@ async def predict_course(
     "/course/counterfactual",
     response_model=CourseCounterfactualResponse,
     status_code=status.HTTP_200_OK,
-    summary="Compute constrained counterfactual recourse plans and 13-scenario pedagogical advice",
+    summary="Compute constrained counterfactual recourse plans and 14-scenario pedagogical advice",
 )
 async def predict_course_counterfactual(
     payload: PredictCourseCounterfactualRequest,
@@ -372,7 +372,7 @@ async def get_student_term_prediction(
     db_session_factory: SessionFactoryDep,
     semester_code: str | None = Query(
         default=None,
-        description="Target academic semester (e.g. 'HK261'). If omitted, defaults to current active semester",
+        description="Target academic semester (e.g. 'S61'). If omitted, defaults to current active semester",
     ),
 ) -> StudentPredictionResponse:
     """Predict failure risk, expected GPA, and XAI factors for all courses enrolled by student in target semester."""

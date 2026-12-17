@@ -63,8 +63,8 @@ class AdvisingSession(Base):
         String(20),
         ForeignKey("semesters.semester_code", ondelete="CASCADE"),
         nullable=False,
-        default="HK261",
-        server_default=text("'HK261'"),
+        default="S61",
+        server_default=text("'S61'"),
     )
     topic: Mapped[str] = mapped_column(String(255), nullable=False)
     risk_level: Mapped[str] = mapped_column(

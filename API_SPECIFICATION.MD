@@ -1271,10 +1271,10 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
         "course_code": "CO2017",
         "course_name": "Hệ điều hành",
         "credits": 3,
-        "class_id": "HK261_CO2017_L01",
+        "class_id": "S61_CO2017_L01",
         "class_group": "L01",
         "lecturer_name": "Nguyễn Văn B",
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "record_status": null,
         "fail_probability": 0.0207,
         "predicted_course_fail": 0,
@@ -1282,6 +1282,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
         "risk_level": "LOW",
         "predicted_score10": 6.15,
         "predicted_gpa4": 2.0,
+        "predicted_letter_grade": "C",
         "current_marks": {
           "quiz": null,
           "lab": null,
@@ -1293,13 +1294,23 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
             "feature": "giua_ky",
             "shap_value": -1.7865,
             "impact": "DECREASE_RISK",
-            "description": "Điểm giữa kỳ (5.5) góp phần giảm nguy cơ rớt môn"
+            "description": "Điểm giữa kỳ (5.5) góp phần giảm nguy cơ rớt môn",
+            "category": "IN_TERM_MARKS",
+            "label": "Điểm giữa kỳ",
+            "evidence": "5.5/10",
+            "contribution_pct": 100.0,
+            "severity": "HIGH"
           },
           {
-            "feature": "prior_failed_course_count",
-            "shap_value": 1.3372,
+            "feature": "term_registered_credits",
+            "shap_value": 0.8421,
             "impact": "INCREASE_RISK",
-            "description": "Số môn đã từng rớt trong quá khứ (10 môn) làm tăng nguy cơ rớt môn"
+            "description": "Quá tải học kỳ (đang đăng ký 21 tín chỉ / 7 môn) làm tăng nguy cơ rớt môn",
+            "category": "WORKLOAD",
+            "label": "Quá tải học kỳ",
+            "evidence": "21 tín chỉ / 7 môn",
+            "contribution_pct": 100.0,
+            "severity": "HIGH"
           }
         ]
       }
@@ -1316,9 +1327,9 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "student_id": "2100512",
+    "student_id": "SV100512",
     "course_code": "CO2017",
-    "semester_code": "HK261"
+    "semester_code": "S61"
   }
   ```
 - **Response (`200 OK`)**: `CoursePredictionResponse`
@@ -1327,10 +1338,10 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     "course_code": "CO2017",
     "course_name": "Hệ điều hành",
     "credits": 3,
-    "class_id": "HK261_CO2017_L01",
+    "class_id": "S61_CO2017_L01",
     "class_group": "L01",
     "lecturer_name": "Nguyễn Văn B",
-    "semester_code": "HK261",
+    "semester_code": "S61",
     "record_status": null,
     "fail_probability": 0.0207,
     "predicted_course_fail": 0,
@@ -1338,6 +1349,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     "risk_level": "LOW",
     "predicted_score10": 6.15,
     "predicted_gpa4": 2.0,
+    "predicted_letter_grade": "C",
     "current_marks": {
       "quiz": null,
       "lab": null,
@@ -1349,7 +1361,12 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
         "feature": "giua_ky",
         "shap_value": -1.7865,
         "impact": "DECREASE_RISK",
-        "description": "Điểm giữa kỳ (5.5) góp phần giảm nguy cơ rớt môn"
+        "description": "Điểm giữa kỳ (5.5) góp phần giảm nguy cơ rớt môn",
+        "category": "IN_TERM_MARKS",
+        "label": "Điểm giữa kỳ",
+        "evidence": "5.5/10",
+        "contribution_pct": 100.0,
+        "severity": "HIGH"
       }
     ]
   }
@@ -1442,16 +1459,16 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 
 ---
 
-#### 5. Course Counterfactual Recourse & 13-Scenario Advice
+#### 5. Course Counterfactual Recourse & 14-Scenario Advice
 
 - **Endpoint**: `POST /api/v1/predictions/course/counterfactual`
 - **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
 - **Request Body**: `PredictCourseCounterfactualRequest`
   ```json
   {
-    "student_id": "2642009",
+    "student_id": "SV642009",
     "course_code": "CO1023",
-    "semester_code": "HK261",
+    "semester_code": "S61",
     "target_goal": "GRADE_B",
     "locked_components": null,
     "allow_improve_recorded_process": true,
@@ -1459,7 +1476,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   }
   ```
 - **Response (`200 OK`)**: `CourseCounterfactualResponse`
-  - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` (`can_withdraw_hint` is automatically forced to `false` if the semester is inactive, has no active withdraw deadline, or the deadline has passed), and `top_shap_factors`, enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
+  - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` across 14 pedagogical scenarios (including `SEMESTER_OVERLOAD_RISK`; `can_withdraw_hint` is automatically forced to `false` if the semester is inactive, has no active withdraw deadline, or the deadline has passed), and up to 5 `top_shap_factors` (with `category`, `label`, `evidence`, `contribution_pct`, `severity`), enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
 - **Error Codes**: `400 Bad Request` (student has already graduated via `CO4337`), `403 Forbidden`, `404 Not Found`, `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
@@ -2254,12 +2271,24 @@ export interface EnrollmentUpdatePayload {
 // ==========================================
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 export type FeatureImpact = 'INCREASE_RISK' | 'DECREASE_RISK';
+export type ShapCategory =
+  | 'IN_TERM_MARKS'
+  | 'PREREQUISITE'
+  | 'WORKLOAD'
+  | 'HISTORY'
+  | 'COURSE_STRUCTURE';
+export type ShapSeverity = 'HIGH' | 'MEDIUM' | 'LOW';
 
 export interface ShapFactor {
   feature: string;
   shap_value: number;
   impact: FeatureImpact;
   description: string;
+  category: ShapCategory;
+  label: string;
+  evidence: string;
+  contribution_pct: number;
+  severity: ShapSeverity;
 }
 
 export interface CoursePrediction {
@@ -2277,6 +2306,7 @@ export interface CoursePrediction {
   risk_level: RiskLevel;
   predicted_score10: number;
   predicted_gpa4: number;
+  predicted_letter_grade: string | null;
   current_marks: {
     quiz: number | null;
     lab: number | null;

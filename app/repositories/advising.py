@@ -81,14 +81,16 @@ class AdvisingRepository:
         obj_in: AdvisingSessionCreate,
         student_id: str,
         lecturer_id: str,
+        semester_code: str | None = None,
     ) -> tuple[AdvisingSession, bool]:
         """Fetch existing session or create a new one (get_or_create pattern)."""
+        resolved_semester = semester_code or obj_in.semester_code or "S61"
         existing = self.get_session_by_unique(
             db,
             student_id=student_id,
             lecturer_id=lecturer_id,
             course_code=obj_in.course_code,
-            semester_code=obj_in.semester_code,
+            semester_code=resolved_semester,
         )
         if existing:
             return existing, False
@@ -97,7 +99,7 @@ class AdvisingRepository:
             student_id=student_id,
             lecturer_id=lecturer_id,
             course_code=obj_in.course_code,
-            semester_code=obj_in.semester_code,
+            semester_code=resolved_semester,
             topic=obj_in.topic,
             risk_level=obj_in.risk_level,
             status="ACTIVE",
@@ -112,7 +114,7 @@ class AdvisingRepository:
                 student_id=student_id,
                 lecturer_id=lecturer_id,
                 course_code=obj_in.course_code,
-                semester_code=obj_in.semester_code,
+                semester_code=resolved_semester,
             )
             if concurrent:
                 return concurrent, False

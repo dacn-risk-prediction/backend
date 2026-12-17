@@ -24,6 +24,7 @@ from app.core.security import ROLE_ADMIN, ROLE_LECTURER, ROLE_STUDENT
 from app.models.advising import AdvisingSession
 from app.models.user import User
 from app.repositories import academic_class_repo, advising_repo, enrollment_repo, student_repo
+from app.services.academic_service import academic_service
 from app.schemas.advising import (
     AdvisingActionTaskCreate,
     AdvisingActionTaskResponse,
@@ -94,6 +95,12 @@ def create_or_get_session(
     db: SessionDep,
 ):
     """Initiate a new advising dialogue or return the existing one for the target course/semester."""
+    target_semester_code = (
+        payload.semester_code.strip()
+        if payload.semester_code and payload.semester_code.strip()
+        else academic_service.get_current_semester_code(db)
+    )
+
     # Resolve lecturer_id and student_id with strict allowlist RBAC and teaching relationship checks
     if current_user.role == ROLE_LECTURER:
         lecturer_id = current_user.user_code
@@ -117,7 +124,7 @@ def create_or_get_session(
         else:
             # Auto-resolve lecturer from student's enrolled class in target course and semester
             enrollments = enrollment_repo.get_student_semester_courses(
-                db, student_id=student_id, semester_code=payload.semester_code
+                db, student_id=student_id, semester_code=target_semester_code
             )
             matched = next((e for e in enrollments if e["course_code"] == payload.course_code), None)
             if matched and matched.get("lecturer_id"):
@@ -131,7 +138,7 @@ def create_or_get_session(
         lecturer_id = payload.lecturer_id
         if not lecturer_id:
             enrollments = enrollment_repo.get_student_semester_courses(
-                db, student_id=student_id, semester_code=payload.semester_code
+                db, student_id=student_id, semester_code=target_semester_code
             )
             matched = next((e for e in enrollments if e["course_code"] == payload.course_code), None)
             if matched and matched.get("lecturer_id"):
@@ -152,6 +159,7 @@ def create_or_get_session(
         obj_in=payload,
         student_id=student_id,
         lecturer_id=lecturer_id,
+        semester_code=target_semester_code,
     )
 
     return advising_repo.build_session_response(

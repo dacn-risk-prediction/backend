@@ -46,7 +46,11 @@ class AdvisingMessageResponse(AdvisingMessageBase):
 class AdvisingSessionBase(BaseModel):
     student_id: str = Field(..., min_length=1, max_length=50, description="Student ID (MSSV)")
     course_code: str = Field(..., min_length=1, max_length=20, description="Target course code")
-    semester_code: str = Field(default="HK261", max_length=20, description="Target semester code")
+    semester_code: Optional[str] = Field(
+        default=None,
+        max_length=20,
+        description="Target semester code. If omitted, resolves current active semester automatically",
+    )
     topic: str = Field(..., min_length=1, max_length=255, description="Session topic or intervention goal")
     risk_level: str = Field(default="SAFE", max_length=20, description="'CRITICAL', 'WARNING', or 'SAFE'")
 

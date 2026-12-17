@@ -8,7 +8,7 @@ VALID_GPA4_LEVELS = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)
 
 
 class ShapFactorResponse(BaseModel):
-    """Explainable AI (XAI) feature contribution metric."""
+    """Explainable AI (XAI) feature contribution metric with UI visualization metadata."""
     feature: str = Field(..., description="Feature identifier", examples=["giua_ky"])
     shap_value: float = Field(..., description="Raw SHAP contribution value", examples=[-1.7865])
     impact: str = Field(
@@ -20,6 +20,33 @@ class ShapFactorResponse(BaseModel):
         ...,
         description="Vietnamese human-readable explanation of feature impact",
         examples=["Điểm giữa kỳ (5.5) góp phần giảm nguy cơ rớt môn"],
+    )
+    category: str = Field(
+        default="COURSE_STRUCTURE",
+        description="Semantic group: 'IN_TERM_MARKS', 'PREREQUISITE', 'WORKLOAD', 'HISTORY', or 'COURSE_STRUCTURE'",
+        examples=["IN_TERM_MARKS"],
+    )
+    label: str = Field(
+        default="",
+        description="Short Vietnamese display heading for UI cards/badges",
+        examples=["Điểm giữa kỳ"],
+    )
+    evidence: str = Field(
+        default="",
+        description="Concise factual evidence extracted from the student record",
+        examples=["5.5/10"],
+    )
+    contribution_pct: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=100.0,
+        description="Relative contribution percentage (0.0-100.0) within the same impact group",
+        examples=[79.6],
+    )
+    severity: str = Field(
+        default="LOW",
+        description="Absolute impact magnitude: 'HIGH' (|shap|>=0.8), 'MEDIUM' (>=0.3), or 'LOW' (<0.3)",
+        examples=["HIGH"],
     )
 
     model_config = ConfigDict(from_attributes=True)
@@ -41,7 +68,7 @@ class CoursePredictionResponse(BaseModel):
     class_id: str | None = Field(
         default=None,
         description="Enrolled academic class identifier",
-        examples=["HK261_CO2017_L01"],
+        examples=["S61_CO2017_L01"],
     )
     class_group: str | None = Field(
         default=None,
@@ -53,7 +80,7 @@ class CoursePredictionResponse(BaseModel):
         description="Assigned lecturer full name",
         examples=["Nguyễn Văn B"],
     )
-    semester_code: str = Field(..., description="Applied academic term", examples=["HK261"])
+    semester_code: str = Field(..., description="Applied academic term", examples=["S61"])
     record_status: str | None = Field(
         default=None,
         description="Current course status in database ('Pass', 'Fail', or None if in-progress)",
@@ -95,6 +122,11 @@ class CoursePredictionResponse(BaseModel):
         description="Expected final grade on 4.0 scale",
         examples=[2.0],
     )
+    predicted_letter_grade: str | None = Field(
+        default=None,
+        description="Predicted Vietnamese letter grade corresponding to predicted_score10",
+        examples=["C"],
+    )
     current_marks: dict[str, float | None] = Field(
         default_factory=dict,
         description="Current partial marks recorded for the term (quiz, lab, btl, giua_ky)",
@@ -110,8 +142,8 @@ class CoursePredictionResponse(BaseModel):
 
 class StudentPredictionResponse(BaseModel):
     """Aggregate term prediction across all courses enrolled in active semester."""
-    student_id: str = Field(..., description="Student identification code (MSSV)", examples=["2100512"])
-    semester_code: str = Field(..., description="Target academic semester", examples=["HK261"])
+    student_id: str = Field(..., description="Student identification code (MSSV)", examples=["SV100512"])
+    semester_code: str = Field(..., description="Target academic semester", examples=["S61"])
     total_courses: int = Field(..., ge=0, description="Total number of courses predicted in term", examples=[2])
     at_risk_count: int = Field(..., ge=0, description="Count of courses with high risk flag", examples=[0])
     predicted_semester_gpa4: float = Field(
@@ -136,7 +168,7 @@ class PredictCourseRequest(BaseModel):
         min_length=1,
         max_length=50,
         description="Student ID code",
-        examples=["2100512"],
+        examples=["SV100512"],
     )
     course_code: str = Field(
         ...,
@@ -148,7 +180,7 @@ class PredictCourseRequest(BaseModel):
     semester_code: str | None = Field(
         default=None,
         description="Optional semester code. If omitted, takes current/ongoing term",
-        examples=["HK261"],
+        examples=["S61"],
     )
 
 
@@ -159,12 +191,12 @@ class PredictStudentRequest(BaseModel):
         min_length=1,
         max_length=50,
         description="Student ID code",
-        examples=["2100512"],
+        examples=["SV100512"],
     )
     semester_code: str | None = Field(
         default=None,
-        description="Target semester code. If omitted, takes current active term (e.g. HK261)",
-        examples=["HK261"],
+        description="Target semester code. If omitted, takes current active term (e.g. S61)",
+        examples=["S61"],
     )
 
 
@@ -186,8 +218,8 @@ class PredictClassRequest(BaseModel):
         ...,
         min_length=1,
         max_length=100,
-        description="Class identifier (e.g. 'HK261_CO1023_L02')",
-        examples=["HK261_CO1023_L02"],
+        description="Class identifier (e.g. 'S61_CO1023_L02')",
+        examples=["S61_CO1023_L02"],
     )
     include_shap: bool = Field(default=True, description="Whether to include top SHAP factors per student")
 
@@ -226,7 +258,7 @@ class ClassRiskAnalyticsResponse(BaseModel):
 
 class ClassStudentPredictionResponse(BaseModel):
     """Individual student prediction summary within class batch output."""
-    student_id: str = Field(..., description="Student ID (MSSV)", examples=["2642009"])
+    student_id: str = Field(..., description="Student ID (MSSV)", examples=["SV642009"])
     student_name: str | None = Field(default=None, description="Student full name enriched by backend", examples=["Nguyễn Văn C"])
     fail_probability: float = Field(..., ge=0.0, le=1.0, description="Probability of failing", examples=[0.0204])
     predicted_course_fail: int = Field(..., description="Binary failure flag (0 or 1)", examples=[0])
@@ -243,13 +275,13 @@ class ClassStudentPredictionResponse(BaseModel):
 
 class ClassPredictionResponse(BaseModel):
     """Full class prediction payload returned to lecturer with analytics and student rankings."""
-    class_id: str = Field(..., description="Class identifier", examples=["HK261_CO1023_L02"])
+    class_id: str = Field(..., description="Class identifier", examples=["S61_CO1023_L02"])
     course_code: str = Field(..., description="Course code", examples=["CO1023"])
     course_name: str | None = Field(default=None, description="Course title enriched by backend", examples=["Hệ điều hành"])
     credits: int | None = Field(default=None, description="Course credits enriched by backend", examples=[3])
     class_group: str | None = Field(default=None, description="Class group code", examples=["L02"])
     lecturer_name: str | None = Field(default=None, description="Lecturer full name", examples=["TS. Ngô Quốc An"])
-    semester_code: str = Field(..., description="Academic term", examples=["HK261"])
+    semester_code: str = Field(..., description="Academic term", examples=["S61"])
     inference_time_ms: float = Field(..., description="Model inference latency in milliseconds", examples=[78.78])
     analytics: ClassRiskAnalyticsResponse = Field(..., description="Class aggregated risk statistics")
     students: list[ClassStudentPredictionResponse] = Field(
@@ -261,13 +293,13 @@ class ClassPredictionResponse(BaseModel):
 
 
 class PredictCourseCounterfactualRequest(BaseModel):
-    """Request payload for constrained counterfactual recourse & 13-scenario pedagogical advice."""
+    """Request payload for constrained counterfactual recourse & 14-scenario pedagogical advice."""
     student_id: str = Field(
         ...,
         min_length=1,
         max_length=50,
         description="Student ID code (MSSV)",
-        examples=["2642009"],
+        examples=["SV642009"],
     )
     course_code: str = Field(
         ...,
@@ -279,7 +311,7 @@ class PredictCourseCounterfactualRequest(BaseModel):
     semester_code: str | None = Field(
         default=None,
         description="Optional semester code. If omitted, defaults to latest attempt",
-        examples=["HK261"],
+        examples=["S61"],
     )
     target_goal: TargetGoal = Field(
         default="PASS",
@@ -443,7 +475,7 @@ class WhatIfCourseImprovementInput(BaseModel):
 
 class StudentWhatIfSimulateRequest(BaseModel):
     """Request payload for running a Graduation What-If simulation."""
-    student_id: str = Field(..., min_length=1, max_length=50, examples=["2252401"])
+    student_id: str = Field(..., min_length=1, max_length=50, examples=["SV252401"])
     target_degree_gpa: float = Field(..., ge=2.0, le=4.0, examples=[3.2])
     remaining_semesters: int = Field(..., ge=1, le=12, examples=[2])
     course_improvements: list[WhatIfCourseImprovementInput] = Field(default_factory=list)
@@ -452,7 +484,7 @@ class StudentWhatIfSimulateRequest(BaseModel):
 
 class StudentWhatIfRecommendRequest(BaseModel):
     """Request payload for Goal-Seeking optimal retake recommendation."""
-    student_id: str = Field(..., min_length=1, max_length=50, examples=["2252401"])
+    student_id: str = Field(..., min_length=1, max_length=50, examples=["SV252401"])
     target_degree_gpa: float = Field(..., ge=2.0, le=4.0, examples=[3.2])
     remaining_semesters: int = Field(..., ge=1, le=12, examples=[2])
     desired_max_remaining_gpa: float | None = Field(default=None, ge=0.0, le=4.0)

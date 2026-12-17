@@ -147,9 +147,9 @@ class AcademicService:
 
     @staticmethod
     def get_current_semester_code(db: Session) -> str:
-        """Resolve current active semester code, defaulting to 'HK261' if not configured."""
+        """Resolve current active semester code, defaulting to 'S61' if not configured."""
         active_semester = semester_repo.get_active_semester(db)
-        return active_semester.semester_code if active_semester else "HK261"
+        return active_semester.semester_code if active_semester else "S61"
 
     @staticmethod
     def get_student_current_courses(

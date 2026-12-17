@@ -598,7 +598,7 @@ class EnrollmentRepository:
         db: Session,
         *,
         student_id: str,
-        semester_code: str = "HK261",
+        semester_code: str = "S61",
     ) -> list[dict[str, Any]]:
         """Fetch all course enrollments for a student in a specific semester with course, class, and lecturer details."""
         statement = (
