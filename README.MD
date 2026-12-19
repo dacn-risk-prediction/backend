@@ -477,7 +477,7 @@ FastAPI generates automated, interactive API documentation:
 | **Predictions & XAI**             | `GET`                        | `/api/v1/predictions/health`                                | Health check & metadata for AI inference microservice (`Admin`)           |
 | **Predictions & XAI**             | `GET`, `POST`                | `/api/v1/predictions/students/{student_id}` / `/student`    | AI failure prediction, GPA & SHAP explanations for student courses        |
 | **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course`                                | Detailed outcome prediction & XAI factors for single course enrollment    |
-| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course/counterfactual`                 | Constrained counterfactual recourse plans & 13-scenario advice            |
+| **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course/counterfactual`                 | Constrained counterfactual recourse plans & pedagogical advice            |
 | **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/course/advise-ai`                      | On-demand grounded Gemini AI advice with DB cache & Vietnamese fallback   |
 | **Predictions & XAI**             | `GET`                        | `/api/v1/predictions/students/{student_id}/what-if/context` | Live graduation What-If academic snapshot, eligible courses & baseline    |
 | **Predictions & XAI**             | `POST`                       | `/api/v1/predictions/student/what-if`                       | Simulate graduation CPA, knowledge-block spillover & regulation limits    |

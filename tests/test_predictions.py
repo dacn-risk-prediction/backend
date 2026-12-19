@@ -1056,3 +1056,152 @@ def test_prediction_preserves_model_v2_shap_visual_meta_letter_grade_and_overloa
     assert prompt_payload["top_shap_factors"][1]["category"] == "WORKLOAD"
     assert prompt_payload["top_shap_factors"][1]["evidence"] == "21 tín chỉ / 7 môn"
     assert prompt_payload["top_shap_factors"][1]["severity"] == "HIGH"
+
+
+def test_extended_xai_categories_and_pedagogical_scenarios_passthrough(
+    client: TestClient,
+    seeded_entities: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify backend passes through 6 SHAP factors (8 categories) and 4 recommendations incl. new scenarios."""
+    from app.services.ai_advisor import build_anonymized_prompt_payload
+
+    student_user = seeded_entities["student_user"]
+    extended_shap = [
+        {
+            "feature": "giua_ky",
+            "shap_value": -0.75,
+            "impact": "DECREASE_RISK",
+            "description": "Điểm giữa kỳ (7.5) giúp giảm nguy cơ rớt môn",
+            "category": "IN_TERM_MARKS",
+            "label": "Điểm giữa kỳ",
+            "evidence": "7.5/10",
+            "contribution_pct": 60.0,
+            "severity": "MEDIUM",
+        },
+        {
+            "feature": "prior_cpa_4",
+            "shap_value": -0.5,
+            "impact": "DECREASE_RISK",
+            "description": "CPA tích lũy ổn định giúp giảm nguy cơ rớt môn",
+            "category": "HISTORY",
+            "label": "Lịch sử học tập",
+            "evidence": "CPA 2.95/4.0",
+            "contribution_pct": 40.0,
+            "severity": "MEDIUM",
+        },
+        {
+            "feature": "prior_block_avg_score10",
+            "shap_value": 0.92,
+            "impact": "INCREASE_RISK",
+            "description": "Điểm yếu ở khối kiến thức Toán và Khoa học Tự nhiên làm tăng nguy cơ rớt môn",
+            "category": "KNOWLEDGE_BLOCK",
+            "label": "Điểm yếu khối Toán và Khoa học Tự nhiên",
+            "evidence": "TB trước đó 5.1/10, thấp hơn 1.2đ so với mặt bằng chung của bạn",
+            "contribution_pct": 35.0,
+            "severity": "HIGH",
+        },
+        {
+            "feature": "gpa_trend",
+            "shap_value": 0.68,
+            "impact": "INCREASE_RISK",
+            "description": "Đà phong độ học tập đang tụt giảm làm tăng nguy cơ rớt môn",
+            "category": "PERFORMANCE_TREND",
+            "label": "Đà phong độ đang giảm",
+            "evidence": "GPA kỳ trước 2.10, giảm 0.45 so với CPA nền 2.55",
+            "contribution_pct": 26.0,
+            "severity": "MEDIUM",
+        },
+        {
+            "feature": "outstanding_failed_courses",
+            "shap_value": 0.55,
+            "impact": "INCREASE_RISK",
+            "description": "Đang tồn đọng 2 môn nợ chưa trả từ các kỳ trước làm tăng nguy cơ rớt môn",
+            "category": "BACKLOG_DEBT",
+            "label": "Tồn đọng môn nợ chưa trả",
+            "evidence": "Còn 2 môn nợ chưa trả",
+            "contribution_pct": 21.0,
+            "severity": "MEDIUM",
+        },
+        {
+            "feature": "prereq_avg_score10",
+            "shap_value": 0.47,
+            "impact": "INCREASE_RISK",
+            "description": "Nền tảng môn tiên quyết Giải tích 1 (MT1003) còn yếu",
+            "category": "PREREQUISITE",
+            "label": "Hổng kiến thức tiên quyết",
+            "evidence": "Giải tích 1 (MT1003): 4.5/10",
+            "contribution_pct": 18.0,
+            "severity": "MEDIUM",
+        },
+    ]
+
+    cf_payload = _sample_counterfactual_payload(student_user.user_code)
+    cf_payload["top_shap_factors"] = extended_shap
+    cf_payload["recommendations"].extend(
+        [
+            {
+                "scenario_code": "KNOWLEDGE_BLOCK_WEAKNESS",
+                "category": "WARNING",
+                "priority": "HIGH",
+                "title": "Củng cố điểm yếu khối kiến thức Toán và Khoa học Tự nhiên",
+                "message": "Khối kiến thức Toán và Khoa học Tự nhiên là mảng bạn dễ mất điểm.",
+                "targets": {
+                    "knowledge_block": "Toán và Khoa học Tự nhiên",
+                    "prior_block_avg_score10": 5.1,
+                    "prior_block_vs_overall_gap": -1.2,
+                },
+                "linked_shap_features": ["prior_block_avg_score10"],
+                "can_withdraw_hint": False,
+            },
+            {
+                "scenario_code": "PERFORMANCE_SLUMP_RECOVERY",
+                "category": "WARNING",
+                "priority": "MEDIUM",
+                "title": "Chặn đà suy giảm phong độ học tập",
+                "message": "GPA học kỳ liền trước giảm so với CPA nền.",
+                "targets": {"prev_sem_gpa_4": 2.1, "prior_cpa_4": 2.55, "gpa_trend": -0.45},
+                "linked_shap_features": ["gpa_trend"],
+                "can_withdraw_hint": False,
+            },
+            {
+                "scenario_code": "BACKLOG_DEBT_PRESSURE",
+                "category": "WARNING",
+                "priority": "MEDIUM",
+                "title": "Kiểm soát áp lực tồn đọng 2 môn nợ chưa trả",
+                "message": "Bạn hiện còn tồn đọng 2 học phần nợ chưa trả từ các kỳ trước.",
+                "targets": {"outstanding_failed_courses": 2},
+                "linked_shap_features": ["outstanding_failed_courses"],
+                "can_withdraw_hint": False,
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        model_client, "predict_course_counterfactual", AsyncMock(return_value=cf_payload)
+    )
+
+    res = client.post(
+        "/api/v1/predictions/course/counterfactual",
+        json={"student_id": student_user.user_code, "course_code": "CO2017", "target_goal": "GRADE_B"},
+        headers=auth_headers(student_user),
+    )
+    assert res.status_code == status.HTTP_200_OK
+    body = res.json()
+
+    assert len(body["top_shap_factors"]) == 6
+    categories = {f["category"] for f in body["top_shap_factors"]}
+    assert {"KNOWLEDGE_BLOCK", "PERFORMANCE_TREND", "BACKLOG_DEBT"}.issubset(categories)
+
+    assert len(body["recommendations"]) == 4
+    scenario_codes = {r["scenario_code"] for r in body["recommendations"]}
+    assert {
+        "KNOWLEDGE_BLOCK_WEAKNESS",
+        "PERFORMANCE_SLUMP_RECOVERY",
+        "BACKLOG_DEBT_PRESSURE",
+    }.issubset(scenario_codes)
+
+    prompt_payload = build_anonymized_prompt_payload(body)
+    assert len(prompt_payload["top_shap_factors"]) == 6
+    assert len(prompt_payload["recommendations"]) == 4
+    assert {f["category"] for f in prompt_payload["top_shap_factors"]} == categories
+    assert {r["scenario_code"] for r in prompt_payload["recommendations"]} == scenario_codes

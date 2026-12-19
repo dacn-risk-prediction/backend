@@ -1476,7 +1476,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   }
   ```
 - **Response (`200 OK`)**: `CourseCounterfactualResponse`
-  - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` across 14 pedagogical scenarios (including `SEMESTER_OVERLOAD_RISK`; `can_withdraw_hint` is automatically forced to `false` if the semester is inactive, has no active withdraw deadline, or the deadline has passed), and up to 5 `top_shap_factors` (with `category`, `label`, `evidence`, `contribution_pct`, `severity`), enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
+  - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` (up to 4 recommendations across 19 pedagogical scenarios including `SEMESTER_OVERLOAD_RISK`, `KNOWLEDGE_BLOCK_WEAKNESS`, `PERFORMANCE_SLUMP_RECOVERY`, `BACKLOG_DEBT_PRESSURE`; `can_withdraw_hint` is automatically forced to `false` if the semester is inactive, has no active withdraw deadline, or the deadline has passed), and up to 6 `top_shap_factors` (with `category`, `label`, `evidence`, `contribution_pct`, `severity`), enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
 - **Error Codes**: `400 Bad Request` (student has already graduated via `CO4337`), `403 Forbidden`, `404 Not Found`, `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
@@ -1493,7 +1493,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   {
     "course_code": "CO1023",
     "course_name": "Hệ thống số",
-    "semester_code": "HK261",
+    "semester_code": "S61",
     "target_goal": "GRADE_B",
     "scenario_code": "EARLY_WEAK_START_RECOVERABLE",
     "advice_markdown": "- Tập trung cải thiện điểm **Thực hành / Lab** lên **7.2**...\n- Mục tiêu **Cuối kỳ tối thiểu** **6.9**...",
@@ -2274,7 +2274,10 @@ export type FeatureImpact = 'INCREASE_RISK' | 'DECREASE_RISK';
 export type ShapCategory =
   | 'IN_TERM_MARKS'
   | 'PREREQUISITE'
+  | 'KNOWLEDGE_BLOCK'
   | 'WORKLOAD'
+  | 'PERFORMANCE_TREND'
+  | 'BACKLOG_DEBT'
   | 'HISTORY'
   | 'COURSE_STRUCTURE';
 export type ShapSeverity = 'HIGH' | 'MEDIUM' | 'LOW';

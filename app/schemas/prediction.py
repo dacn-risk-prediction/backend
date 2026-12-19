@@ -23,7 +23,10 @@ class ShapFactorResponse(BaseModel):
     )
     category: str = Field(
         default="COURSE_STRUCTURE",
-        description="Semantic group: 'IN_TERM_MARKS', 'PREREQUISITE', 'WORKLOAD', 'HISTORY', or 'COURSE_STRUCTURE'",
+        description=(
+            "Semantic group: 'IN_TERM_MARKS', 'PREREQUISITE', 'KNOWLEDGE_BLOCK', 'WORKLOAD', "
+            "'PERFORMANCE_TREND', 'BACKLOG_DEBT', 'HISTORY', or 'COURSE_STRUCTURE'"
+        ),
         examples=["IN_TERM_MARKS"],
     )
     label: str = Field(
@@ -293,7 +296,7 @@ class ClassPredictionResponse(BaseModel):
 
 
 class PredictCourseCounterfactualRequest(BaseModel):
-    """Request payload for constrained counterfactual recourse & 14-scenario pedagogical advice."""
+    """Request payload for constrained counterfactual recourse & multi-scenario pedagogical advice."""
     student_id: str = Field(
         ...,
         min_length=1,

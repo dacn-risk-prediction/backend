@@ -321,7 +321,7 @@ async def predict_course(
     "/course/counterfactual",
     response_model=CourseCounterfactualResponse,
     status_code=status.HTTP_200_OK,
-    summary="Compute constrained counterfactual recourse plans and 14-scenario pedagogical advice",
+    summary="Compute constrained counterfactual recourse plans and pedagogical advice",
 )
 async def predict_course_counterfactual(
     payload: PredictCourseCounterfactualRequest,
