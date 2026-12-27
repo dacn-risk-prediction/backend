@@ -22,6 +22,9 @@ APPOINTMENT_CREATOR_MIGRATION_PATH = (
 REFRESH_TOKENS_MIGRATION_PATH = (
     BACKEND_ROOT / "alembic" / "versions" / "e9f2a4c71b8d_add_refresh_tokens_table.py"
 )
+ML_JOBS_MIGRATION_PATH = (
+    BACKEND_ROOT / "alembic" / "versions" / "f3a9c1e2b4d7_add_ml_jobs_table.py"
+)
 
 
 def _load_migration(path: Path, name: str):
@@ -36,7 +39,115 @@ def test_alembic_has_single_head_at_latest_revision() -> None:
     cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["e9f2a4c71b8d"]
+    assert script.get_heads() == ["f3a9c1e2b4d7"]
+
+
+def test_ml_jobs_migration_upgrade_downgrade_and_single_active_index() -> None:
+    """Verify ml_jobs table, indexes, single-active partial unique lock, and idempotency."""
+    import pytest
+
+    engine = sa.create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                """
+                CREATE TABLE users (
+                    id VARCHAR(36) PRIMARY KEY,
+                    user_code VARCHAR(50) NOT NULL,
+                    name VARCHAR(255) NOT NULL,
+                    email VARCHAR(255) NOT NULL,
+                    password_hash VARCHAR(255) NOT NULL,
+                    role VARCHAR(50) NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            sa.text(
+                """
+                INSERT INTO users (id, user_code, name, email, password_hash, role)
+                VALUES ('00000000-0000-0000-0000-000000000001', 'AD001', 'Admin', 'a@b.c', 'hash', 'admin')
+                """
+            )
+        )
+        migration = _load_migration(ML_JOBS_MIGRATION_PATH, "ml_jobs_migration")
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx) as ops:
+            migration.op = ops
+            migration.upgrade()
+            # Calling upgrade again must be idempotent
+            migration.upgrade()
+
+        inspector = sa.inspect(conn)
+        assert "ml_jobs" in inspector.get_table_names()
+        cols = {c["name"] for c in inspector.get_columns("ml_jobs")}
+        assert cols == {
+            "id",
+            "job_type",
+            "status",
+            "step",
+            "step_label",
+            "progress_pct",
+            "sync_before_retrain",
+            "modal_call_id",
+            "triggered_by",
+            "metrics_before",
+            "metrics_after",
+            "data_stats",
+            "error_message",
+            "created_at",
+            "started_at",
+            "finished_at",
+            "updated_at",
+        }
+        idx_names = {
+            row[0]
+            for row in conn.execute(
+                sa.text("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ml_jobs'")
+            )
+        }
+        assert {
+            "uq_ml_jobs_single_active",
+            "ix_ml_jobs_created_at_desc",
+            "ix_ml_jobs_type_status_finished",
+        }.issubset(idx_names)
+
+        # Multiple terminal jobs and one active job are allowed
+        for jid, jstatus in (
+            ("00000000-0000-0000-0000-000000000101", "SUCCEEDED"),
+            ("00000000-0000-0000-0000-000000000102", "FAILED"),
+            ("00000000-0000-0000-0000-000000000103", "PENDING"),
+        ):
+            conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO ml_jobs (id, job_type, status, triggered_by)
+                    VALUES (:id, 'SYNC_DATA', :status, '00000000-0000-0000-0000-000000000001')
+                    """
+                ),
+                {"id": jid, "status": jstatus},
+            )
+
+        # A second active job must violate uq_ml_jobs_single_active
+        with pytest.raises(sa.exc.IntegrityError):
+            with conn.begin_nested():
+                conn.execute(
+                    sa.text(
+                        """
+                        INSERT INTO ml_jobs (id, job_type, status, triggered_by)
+                        VALUES ('00000000-0000-0000-0000-000000000104', 'RETRAIN_MODELS', 'RUNNING', '00000000-0000-0000-0000-000000000001')
+                        """
+                    )
+                )
+
+        with Operations.context(ctx) as ops:
+            migration.op = ops
+            migration.downgrade()
+            # Calling downgrade again must also be idempotent
+            migration.downgrade()
+
+        assert "ml_jobs" not in sa.inspect(conn).get_table_names()
+    engine.dispose()
 
 
 def test_refresh_tokens_migration_upgrade_and_downgrade() -> None:

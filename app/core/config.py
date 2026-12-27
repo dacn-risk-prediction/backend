@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0)
     MODEL_SERVICE_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     MODEL_SERVICE_CLASS_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    # Shared secret matching INTERNAL_ADMIN_API_KEY on Model Service (required for /api/v1/admin/ml/*)
+    MODEL_SERVICE_ADMIN_KEY: str | None = None
+    ML_SYNC_COOLDOWN_SECONDS: int = Field(default=60, ge=0)
+    ML_RETRAIN_COOLDOWN_SECONDS: int = Field(default=300, ge=0)
+    ML_JOB_STALE_TIMEOUT_SECONDS: int = Field(default=1200, gt=0)
 
     # Gemini AI Advisor (On-demand grounded advice; GEMINI_API_KEY supports comma-separated keys)
     GEMINI_API_KEY: str | None = None
@@ -71,6 +76,14 @@ class Settings(BaseSettings):
     def _normalize_cookie_secure(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("MODEL_SERVICE_ADMIN_KEY", mode="before")
+    @classmethod
+    def _normalize_model_admin_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
         return value
 
     @property
@@ -124,6 +137,13 @@ class Settings(BaseSettings):
             logger.warning(
                 "REFRESH_COOKIE_SECURE is disabled while ENVIRONMENT=production. "
                 "Only use this for local HTTP testing; never deploy over plain HTTP."
+            )
+        if (
+            self.ENVIRONMENT.strip().lower() == "production"
+            and not self.MODEL_SERVICE_ADMIN_KEY
+        ):
+            logger.warning(
+                "MODEL_SERVICE_ADMIN_KEY is not configured; Admin ML sync/retrain endpoints will return 503."
             )
 
     model_config = SettingsConfigDict(

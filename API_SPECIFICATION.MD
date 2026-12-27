@@ -116,9 +116,9 @@ All error responses from global exception handlers (`app/core/exceptions.py`) pr
 
 Common machine-readable `error.code` values:
 - `UNAUTHORIZED` (`401`), `FORBIDDEN` (`403`), `BUSINESS_RULE_VIOLATION` (`400`)
-- `ENTITY_NOT_FOUND` (`404`), `ENTITY_ALREADY_EXISTS` (`409`), `DATABASE_INTEGRITY_ERROR` (`409`), `INVALID_APPOINTMENT_STATE` (`409`)
-- `VALIDATION_ERROR` (`422`), `RATE_LIMIT_EXCEEDED` (`429`)
-- `UPSTREAM_MODEL_ERROR` (`502`, or `400`/`422` forwarded from Model Service), `EXTERNAL_SERVICE_UNAVAILABLE` (`503`), `INTERNAL_SERVER_ERROR` (`500`)
+- `ENTITY_NOT_FOUND` (`404`), `ENTITY_ALREADY_EXISTS` (`409`), `DATABASE_INTEGRITY_ERROR` (`409`), `INVALID_APPOINTMENT_STATE` (`409`), `ML_JOB_CONFLICT` (`409`)
+- `VALIDATION_ERROR` (`422`), `RATE_LIMIT_EXCEEDED` (`429`), `ML_COOLDOWN_ACTIVE` (`429`, with `Retry-After` header and `error.details.retry_after_seconds`)
+- `UPSTREAM_MODEL_ERROR` (`502`, or `400`/`422` forwarded from Model Service), `UPSTREAM_MODEL_AUTH_ERROR` (`502` on internal admin secret mismatch), `EXTERNAL_SERVICE_UNAVAILABLE` (`503`), `INTERNAL_SERVER_ERROR` (`500`)
 
 #### Validation Error (`422 Unprocessable Content`)
 
@@ -1809,6 +1809,87 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 
 ---
 
+### Admin ML Operations (`/api/v1/admin/ml`)
+
+> **Role Required**: All endpoints in this section require an authenticated **`ROLE_ADMIN`** JWT (`401 Unauthorized` if unauthenticated, `403 Forbidden` for Student/Lecturer).
+
+These endpoints act as the Backend control plane for the Modal-hosted Model Service (`dacn-risk-prediction/model@ce13150d`). Only **one** sync or retrain job may run at a time (enforced by PostgreSQL partial unique index `uq_ml_jobs_single_active`), and completed jobs are protected by configurable cooldowns (`ML_SYNC_COOLDOWN_SECONDS=60`, `ML_RETRAIN_COOLDOWN_SECONDS=300`; stale timeout `ML_JOB_STALE_TIMEOUT_SECONDS=1200`).
+
+#### 1. Get Model Service Status & Active Job
+- **Endpoint**: `GET /api/v1/admin/ml/status`
+- **Auth Required**: Yes (`ROLE_ADMIN`)
+- **Behavior**: Lazy-syncs any active job in `ml_jobs`, queries Model Service `/health` (returns `200 OK` with `service_online: false` and `health: null` if unreachable), and computes remaining cooldown seconds.
+- **Response (`200 OK`)**: `AdminMlStatusResponse`
+  ```json
+  {
+    "service_online": true,
+    "health": {
+      "status": "ok",
+      "service": "dacn-model-service",
+      "model_status": "loaded",
+      "fail_threshold": 0.403846,
+      "total_records_cached": 394788,
+      "metrics": { "roc_auc": 0.9835, "average_precision": 0.9207, "f1": 0.827 },
+      "student_snapshots_cached": 75596,
+      "artifact_source": "volume",
+      "data_version": "2026-12-26T16:40:12Z",
+      "data_updated_at": "2026-12-26T16:40:12Z",
+      "model_version": "2026-12-26T16:43:05Z",
+      "model_updated_at": "2026-12-26T16:43:05Z",
+      "student_tier_metrics": {
+        "dropout_roc_auc": 0.9653,
+        "interval_80_coverage": 0.802,
+        "median_mae": 0.24,
+        "overload_pct_inverse_increase": 0.0
+      },
+      "active_job": null
+    },
+    "active_job": null,
+    "cooldowns": {
+      "sync_retry_after_s": 0,
+      "retrain_retry_after_s": 0
+    }
+  }
+  ```
+
+#### 2. Trigger Neon Data Sync
+- **Endpoint**: `POST /api/v1/admin/ml/sync`
+- **Auth Required**: Yes (`ROLE_ADMIN`)
+- **Request Body**: None
+- **Response (`202 Accepted`)**: `MlJobResponse` (`job_type: "SYNC_DATA"`, `status: "PENDING"`)
+- **Error Codes**:
+  - `409 Conflict` (`ML_JOB_CONFLICT`): another `SYNC_DATA` or `RETRAIN_MODELS` job is active.
+  - `429 Too Many Requests` (`ML_COOLDOWN_ACTIVE`): within `ML_SYNC_COOLDOWN_SECONDS`; includes `Retry-After` header and `error.details.retry_after_seconds`.
+  - `502 Bad Gateway` (`UPSTREAM_MODEL_AUTH_ERROR`): `MODEL_SERVICE_ADMIN_KEY` does not match Model Service `INTERNAL_ADMIN_API_KEY`.
+  - `503 Service Unavailable` (`EXTERNAL_SERVICE_UNAVAILABLE`): `MODEL_SERVICE_ADMIN_KEY` unset or Model Service unreachable (job row compensated to `FAILED` immediately if already inserted).
+
+#### 3. Trigger Production Model Retraining
+- **Endpoint**: `POST /api/v1/admin/ml/retrain`
+- **Auth Required**: Yes (`ROLE_ADMIN`)
+- **Request Body** *(optional; defaults to `{"sync_before_retrain": true}` when omitted or `{}`)*:
+  ```json
+  {
+    "sync_before_retrain": true
+  }
+  ```
+- **Response (`202 Accepted`)**: `MlJobResponse` (`job_type: "RETRAIN_MODELS"`, `status: "PENDING"`)
+- **Error Codes**: Same as `POST /api/v1/admin/ml/sync` (uses `ML_RETRAIN_COOLDOWN_SECONDS`; CORS exposes `Retry-After` header).
+
+#### 4. List Recent Admin ML Jobs
+- **Endpoint**: `GET /api/v1/admin/ml/jobs`
+- **Auth Required**: Yes (`ROLE_ADMIN`)
+- **Query Params**: `limit` (default `10`, `1..50`), `offset` (default `0`, `>= 0`)
+- **Response (`200 OK`)**: `MlJobListResponse` (`{ "items": MlJobResponse[], "total": number }`), ordered newest-first, including `triggered_by_name`.
+
+#### 5. Get & Lazy-Sync Single Admin ML Job
+- **Endpoint**: `GET /api/v1/admin/ml/jobs/{job_id}`
+- **Auth Required**: Yes (`ROLE_ADMIN`)
+- **Behavior**: Polls Model Service while job is `PENDING`/`RUNNING` (recommended Frontend poll interval: **5s**). On first transition to `SUCCEEDED`, triggers best-effort `POST /internal/admin/reload` (`scope: "data"` for `SYNC_DATA`, `"all"` for `RETRAIN_MODELS`). Transient poll errors leave active jobs untouched until `ML_JOB_STALE_TIMEOUT_SECONDS`; missing remote job (`404`) marks the job `FAILED` and releases the lock.
+- **Step Codes & Progress**: `PENDING` (`0%`), `SYNCING_DATA` (`25%` / `15%`), `TRAINING_TIER1` (`45%`), `TRAINING_TIER2` (`75%`), `VALIDATING` (`88%`), `PUBLISHING` (`80%` / `95%`), `SUCCEEDED` (`100%`), `FAILED`.
+- **Error Codes**: `404 Not Found` (`ENTITY_NOT_FOUND`), `422 Unprocessable Content` (non-UUID `job_id`).
+
+---
+
 ### System Health
 
 #### Health Check
@@ -2602,6 +2683,117 @@ export interface StudentWhatIfRecommend {
   desired_max_remaining_gpa: number;
   selected_courses: RecommendedWhatIfCourseItem[];
   simulation: StudentWhatIfSimulation;
+}
+
+// ==========================================
+// Admin ML Operations Types
+// ==========================================
+export type MlJobType = 'SYNC_DATA' | 'RETRAIN_MODELS';
+export type MlJobStatus = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+
+export interface AdminMlHealthSnapshot {
+  status: string;
+  service: string;
+  model_status: string;
+  fail_threshold: number;
+  total_records_cached: number;
+  metrics: Record<string, any>;
+  student_snapshots_cached: number;
+  artifact_source: 'volume' | 'image' | string;
+  data_version: string | null;
+  data_updated_at: string | null;
+  model_version: string | null;
+  model_updated_at: string | null;
+  student_tier_metrics: {
+    dropout_roc_auc?: number | null;
+    interval_80_coverage?: number | null;
+    median_mae?: number | null;
+    overload_pct_inverse_increase?: number | null;
+    [key: string]: any;
+  };
+  active_job: Record<string, any> | null;
+}
+
+export interface AdminMlCooldowns {
+  sync_retry_after_s: number;
+  retrain_retry_after_s: number;
+}
+
+export interface MlTier1Metrics {
+  roc_auc?: number | null;
+  average_precision?: number | null;
+  calibrated_threshold?: number | null;
+  f1?: number | null;
+  score10_mae?: number | null;
+  [key: string]: any;
+}
+
+export interface MlTier2Metrics {
+  dropout_roc_auc?: number | null;
+  interval_80_coverage?: number | null;
+  median_mae?: number | null;
+  raw_quantile_crossing_rate?: number | null;
+  overload_pct_inverse_increase?: number | null;
+  [key: string]: any;
+}
+
+/**
+ * Snapshot stored in `metrics_before` and `metrics_after`:
+ * - `metrics_before`: `/health` snapshot enriched with normalized `tier1` & `tier2` summaries.
+ * - `metrics_after` (`RETRAIN_MODELS`): `{ tier1, tier2 }` produced by Model Service Quality Gate.
+ * - `metrics_after` (`SYNC_DATA`): enriched post-reload `/health` snapshot, or `{ data_stats }` if reload timed out.
+ */
+export interface MlJobMetricsSnapshot {
+  tier1?: MlTier1Metrics;
+  tier2?: MlTier2Metrics;
+  total_records_cached?: number;
+  student_snapshots_cached?: number;
+  artifact_source?: string;
+  data_updated_at?: string | null;
+  model_updated_at?: string | null;
+  data_stats?: {
+    course_records?: number;
+    student_snapshots?: number;
+    [key: string]: any;
+  };
+  [key: string]: any;
+}
+
+export interface MlJob {
+  id: string;
+  job_type: MlJobType;
+  status: MlJobStatus;
+  step: string | null;
+  step_label: string | null;
+  progress_pct: number;
+  sync_before_retrain: boolean;
+  modal_call_id: string | null;
+  triggered_by: string;
+  triggered_by_name: string | null;
+  metrics_before: MlJobMetricsSnapshot | null;
+  metrics_after: MlJobMetricsSnapshot | null;
+  data_stats: {
+    course_records?: number;
+    student_snapshots?: number;
+    [key: string]: any;
+  } | null;
+  error_message: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+}
+
+export interface MlJobListResponse {
+  items: MlJob[];
+  total: number;
+}
+
+export interface AdminMlStatusResponse {
+  service_online: boolean;
+  health: AdminMlHealthSnapshot | null;
+  active_job: MlJob | null;
+  cooldowns: AdminMlCooldowns;
 }
 
 // ==========================================

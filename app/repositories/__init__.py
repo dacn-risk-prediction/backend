@@ -20,6 +20,7 @@ from app.repositories.curriculum import (
 )
 from app.repositories.enrollment import EnrollmentRepository, enrollment_repo
 from app.repositories.lecturer import LecturerRepository, lecturer_repo
+from app.repositories.ml_job import MlJobRepository, ml_job_repo
 from app.repositories.refresh_token import RefreshTokenRepository, refresh_token_repo
 from app.repositories.semester import SemesterRepository, semester_repo
 from app.repositories.student import StudentRepository, student_repo
@@ -36,6 +37,7 @@ __all__ = [
     "EnrollmentRepository",
     "KnowledgeBlockRepository",
     "LecturerRepository",
+    "MlJobRepository",
     "ProgramStructureRepository",
     "RefreshTokenRepository",
     "SemesterRepository",
@@ -51,6 +53,7 @@ __all__ = [
     "enrollment_repo",
     "knowledge_block_repo",
     "lecturer_repo",
+    "ml_job_repo",
     "program_structure_repo",
     "refresh_token_repo",
     "semester_repo",

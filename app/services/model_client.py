@@ -53,12 +53,23 @@ class ModelServiceClient:
             pass
         return fallback
 
+    def _admin_headers(self) -> dict[str, str]:
+        """Build X-Internal-Admin-Key header from current settings; fail closed if unconfigured."""
+        admin_key = (settings.MODEL_SERVICE_ADMIN_KEY or "").strip()
+        if not admin_key:
+            raise ExternalServiceUnavailableError(
+                "MODEL_SERVICE_ADMIN_KEY is not configured on backend."
+            )
+        return {"X-Internal-Admin-Key": admin_key}
+
     async def _request_json(
         self,
         method: str,
         path: str,
         *,
         json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        admin_auth: bool = False,
         timeout: float,
         not_found_detail: str,
         unavailable_detail: str,
@@ -67,13 +78,36 @@ class ModelServiceClient:
         url = f"{self.base_url}{path}"
         client = self._get_client()
         try:
-            res = await client.request(method, url, json=json, timeout=timeout)
+            request_kwargs: dict[str, Any] = {"json": json, "timeout": timeout}
+            if headers is not None:
+                request_kwargs["headers"] = headers
+            res = await client.request(method, url, **request_kwargs)
             if res.status_code == status.HTTP_404_NOT_FOUND:
                 detail = self._safe_extract_detail(res, not_found_detail)
                 raise EntityNotFoundError(detail)
+            if res.status_code == status.HTTP_409_CONFLICT:
+                detail = self._safe_extract_detail(res, "Another ML job is already active.")
+                raise AppException(
+                    detail,
+                    status_code=status.HTTP_409_CONFLICT,
+                    error_code="ML_JOB_CONFLICT",
+                )
             if res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
                 detail = self._safe_extract_detail(res, "Models not yet loaded into memory.")
                 raise ExternalServiceUnavailableError(detail)
+            if admin_auth and res.status_code == status.HTTP_401_UNAUTHORIZED:
+                logger.critical(
+                    "Model Service internal admin auth failed on %s %s; "
+                    "verify MODEL_SERVICE_ADMIN_KEY matches INTERNAL_ADMIN_API_KEY.",
+                    method,
+                    path,
+                )
+                raise AppException(
+                    "Model Service internal admin authentication failed. "
+                    "Verify MODEL_SERVICE_ADMIN_KEY.",
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    error_code="UPSTREAM_MODEL_AUTH_ERROR",
+                )
             res.raise_for_status()
             return res.json()
         except AppException:
@@ -118,6 +152,8 @@ class ModelServiceClient:
         path: str,
         payload: dict[str, Any],
         *,
+        headers: dict[str, str] | None = None,
+        admin_auth: bool = False,
         timeout: float,
         not_found_detail: str,
     ) -> dict[str, Any]:
@@ -126,6 +162,8 @@ class ModelServiceClient:
             "POST",
             path,
             json=payload,
+            headers=headers,
+            admin_auth=admin_auth,
             timeout=timeout,
             not_found_detail=not_found_detail,
             unavailable_detail=(
@@ -256,6 +294,69 @@ class ModelServiceClient:
             payload,
             timeout=settings.MODEL_SERVICE_TIMEOUT_SECONDS,
             not_found_detail="Student graduation What-If recommendation context not found in model records.",
+        )
+
+    async def trigger_sync(self, job_id: str) -> dict[str, Any]:
+        """Trigger async Neon data sync via POST /internal/admin/sync."""
+        headers = self._admin_headers()
+        return await self._post_json(
+            "/internal/admin/sync",
+            {"job_id": str(job_id)},
+            headers=headers,
+            admin_auth=True,
+            timeout=max(15.0, float(settings.MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS)),
+            not_found_detail="Model Service admin sync endpoint not found.",
+        )
+
+    async def trigger_retrain(
+        self,
+        job_id: str,
+        *,
+        sync_before_retrain: bool = True,
+    ) -> dict[str, Any]:
+        """Trigger async Tier 1 XGBoost + Tier 2 retrain via POST /internal/admin/retrain."""
+        headers = self._admin_headers()
+        return await self._post_json(
+            "/internal/admin/retrain",
+            {
+                "job_id": str(job_id),
+                "sync_before_retrain": bool(sync_before_retrain),
+            },
+            headers=headers,
+            admin_auth=True,
+            timeout=max(15.0, float(settings.MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS)),
+            not_found_detail="Model Service admin retrain endpoint not found.",
+        )
+
+    async def get_admin_job_status(self, job_id: str) -> dict[str, Any]:
+        """Fetch remote job progress via GET /internal/admin/jobs/{job_id}."""
+        headers = self._admin_headers()
+        return await self._request_json(
+            "GET",
+            f"/internal/admin/jobs/{job_id}",
+            headers=headers,
+            admin_auth=True,
+            timeout=max(10.0, float(settings.MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS)),
+            not_found_detail=f"Admin job '{job_id}' not found on Model Service.",
+            unavailable_detail=(
+                "AI Model Service is unreachable or timed out while polling job status."
+            ),
+        )
+
+    async def trigger_reload(
+        self,
+        scope: str = "all",
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Trigger zero-downtime hot-reload via POST /internal/admin/reload."""
+        headers = self._admin_headers()
+        return await self._post_json(
+            "/internal/admin/reload",
+            {"scope": scope, "force": bool(force)},
+            headers=headers,
+            admin_auth=True,
+            timeout=max(30.0, float(settings.MODEL_SERVICE_TIMEOUT_SECONDS)),
+            not_found_detail="Model Service admin reload endpoint not found.",
         )
 
 

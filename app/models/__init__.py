@@ -6,6 +6,7 @@ from app.models.course_assessment import CourseAssessment
 from app.models.curriculum import Curriculum, KnowledgeBlock, ProgramStructure
 from app.models.enrollment import Enrollment
 from app.models.lecturer import Lecturer
+from app.models.ml_job import MlJob
 from app.models.refresh_token import RefreshToken
 from app.models.semester import Semester
 from app.models.student import Student
@@ -23,6 +24,7 @@ __all__ = [
     "ProgramStructure",
     "Enrollment",
     "Lecturer",
+    "MlJob",
     "RefreshToken",
     "Semester",
     "Student",

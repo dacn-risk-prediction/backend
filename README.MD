@@ -43,7 +43,7 @@ flowchart TD
 
     subgraph DatabaseLayer [Persistence Layer]
         Repos --> Session["app/db/session.py\n(Engine, Connection Pool, SessionLocal)"]
-        Repos --> Models["app/models/\n(SQLAlchemy 2.0 Entities: 19 Tables)"]
+        Repos --> Models["app/models/\n(SQLAlchemy 2.0 Entities: 20 Tables)"]
         Session --> DB[(PostgreSQL: Neon Cloud / Local Docker)]
     end
 
@@ -76,10 +76,10 @@ backend/
 │   │   ├── rate_limit.py    # Thread-safe in-memory sliding-window rate limiters (login, refresh, advise-ai)
 │   │   └── security.py      # Password hashing (bcrypt 72-byte guard) and dual JWT issuance
 │   ├── db/                  # Database connectivity & ORM base
-│   │   ├── base.py          # Central registry importing all 19 table models for Alembic
+│   │   ├── base.py          # Central registry importing all 20 table models for Alembic
 │   │   ├── base_class.py    # DeclarativeBase class
 │   │   └── session.py       # Engine with pool_pre_ping=True, TCP keepalives, prepare_threshold=None & SessionLocal
-│   ├── models/              # SQLAlchemy 2.0 ORM domain entities (19 tables)
+│   ├── models/              # SQLAlchemy 2.0 ORM domain entities (20 tables)
 │   │   ├── academic_class.py# AcademicClass model (classes)
 │   │   ├── admin.py         # Admin model (admins)
 │   │   ├── advising.py      # AdvisingSession, AdvisingMessage, AdvisingAppointment, AdvisingActionTask
@@ -125,9 +125,9 @@ backend/
 
 ---
 
-## 3. Database Schema: Extended Academic & Advising Architecture (19 Tables)
+## 3. Database Schema: Extended Academic, Advising & Operations Architecture (20 Tables)
 
-The database schema extends the 13 core normalized business tables aligned with `synthetic-data` with 4 tables for two-way Academic Advising, 1 table for grounded Gemini AI advice caching, and 1 table for stateful refresh token rotation & revocation (19 tables total):
+The database schema extends the 13 core normalized business tables aligned with `synthetic-data` with 4 tables for two-way Academic Advising, 1 table for grounded Gemini AI advice caching, 1 table for stateful refresh token rotation & revocation, and 1 table for Admin ML job tracking & single-active locking (20 tables total):
 
 ```mermaid
 erDiagram
@@ -183,6 +183,7 @@ erDiagram
 |                                   | `advising_appointments`| `id` (UUID)              | Office or online consultation schedules tracking `created_by_id`, `created_by_role`, and status (`PENDING`/`CONFIRMED`/`CANCELLED`/`COMPLETED`) |
 |                                   | `advising_action_tasks`| `id` (UUID)              | Study improvement action tasks assigned to students with priority, deadline, and completion timestamps                                |
 | **AI Caching**              | `ai_advice_cache`      | `id` (UUID)              | Grounded Gemini AI Markdown advice cached by SHA-256 `input_hash` (with `expires_at` TTL)                                           |
+| **ML Operations**           | `ml_jobs`              | `id` (UUID)              | Audit log, progress, before/after metrics, and partial unique index (`uq_ml_jobs_single_active`) for Admin sync/retrain jobs       |
 
 ---
 
@@ -272,6 +273,10 @@ MODEL_SERVICE_URL=http://localhost:8001
 MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS=5.0
 MODEL_SERVICE_TIMEOUT_SECONDS=30.0
 MODEL_SERVICE_CLASS_TIMEOUT_SECONDS=30.0
+MODEL_SERVICE_ADMIN_KEY=
+ML_SYNC_COOLDOWN_SECONDS=60
+ML_RETRAIN_COOLDOWN_SECONDS=300
+ML_JOB_STALE_TIMEOUT_SECONDS=1200
 
 # Gemini AI Advisor (Optional - single key or comma-separated keys for round-robin)
 GEMINI_API_KEY=
@@ -402,6 +407,10 @@ Configure the following environment variables in the Render service dashboard:
 | `MODEL_SERVICE_HEALTH_TIMEOUT_SECONDS` | `30` | Higher than local `5.0` to tolerate Modal cold starts (~15s+) |
 | `MODEL_SERVICE_TIMEOUT_SECONDS` | `60` | Covers `/predict/course`, `/counterfactual`, `/predict/student`, `/what-if*` |
 | `MODEL_SERVICE_CLASS_TIMEOUT_SECONDS` | `90` | Covers batch `/predict/class` inference under cold start |
+| `MODEL_SERVICE_ADMIN_KEY` | `<64-hex-chars>` | Must match `INTERNAL_ADMIN_API_KEY` in Modal Secret `dacn-model-secrets` (required for `/api/v1/admin/ml/*`; returns `503` if unset) |
+| `ML_SYNC_COOLDOWN_SECONDS` | `60` | Cooldown between completed `SYNC_DATA` jobs (`0` disables) |
+| `ML_RETRAIN_COOLDOWN_SECONDS` | `300` | Cooldown between completed `RETRAIN_MODELS` jobs (`0` disables) |
+| `ML_JOB_STALE_TIMEOUT_SECONDS` | `1200` | Auto-recovers stuck `PENDING`/`RUNNING` jobs after 20 minutes |
 | `GEMINI_API_KEY` | `key1,key2,...` | Optional; comma-separated keys for round-robin failover |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Or `gemini-4-hydrogen` |
 | `GEMINI_THINKING_LEVEL` | `low` | Or `minimal` |
@@ -449,6 +458,11 @@ FastAPI generates automated, interactive API documentation:
 | **Admins**                        | `GET`                        | `/api/v1/admins/stats`                                      | Exact system-wide SQL `COUNT(*)` dashboard statistics (`Admin`)           |
 | **Admins**                        | `GET`, `POST`                | `/api/v1/admins/`                                           | List administrators or create admin profile (`Admin`)                     |
 | **Admins**                        | `GET`, `PUT`, `DELETE`       | `/api/v1/admins/{admin_id}`                                 | Manage single administrator profile (`Admin`)                             |
+| **Admin ML Operations**           | `GET`                        | `/api/v1/admin/ml/status`                                   | Model Service health, lazy-synced active job & cooldowns (`Admin`)        |
+| **Admin ML Operations**           | `POST`                       | `/api/v1/admin/ml/sync`                                     | Trigger async Neon data sync with lock & cooldown (`Admin`)               |
+| **Admin ML Operations**           | `POST`                       | `/api/v1/admin/ml/retrain`                                  | Trigger all-or-nothing Tier 1 XGBoost + Tier 2 retrain (`Admin`)          |
+| **Admin ML Operations**           | `GET`                        | `/api/v1/admin/ml/jobs`                                     | Paginated audit log of recent Admin ML jobs (`Admin`)                     |
+| **Admin ML Operations**           | `GET`                        | `/api/v1/admin/ml/jobs/{job_id}`                            | Inspect & lazy-sync job progress; auto-reloads on completion (`Admin`)    |
 | **Students**                      | `GET`, `POST`                | `/api/v1/students/`                                         | List students (cohort/major filter) or create (`Admin`)                   |
 | **Students**                      | `GET`, `PUT`, `DELETE`       | `/api/v1/students/{student_id}`                             | Get detailed profile with linked user account                             |
 | **Students**                      | `GET`                        | `/api/v1/students/{student_id}/summary`                     | Cumulative GPA, credits, term history & graduation status (`CO4337`)      |
@@ -497,9 +511,9 @@ FastAPI generates automated, interactive API documentation:
 
 ### Key Academic Analytics & Business Features
 
-1. **Extended Academic, Advising & Auth Schema (19 Tables)**:
+1. **Extended Academic, Advising, Auth & ML Ops Schema (20 Tables)**:
 
-   - 13 core academic tables aligned with `synthetic-data` (`users`, `admins`, `students`, `lecturers`, `curriculums`, `knowledge_blocks`, `program_structures`, `courses`, `course_assessments`, `course_prerequisites`, `semesters`, `classes`, `enrollments`), plus 4 advising tables (`advising_sessions`, `advising_messages`, `advising_appointments`, `advising_action_tasks`), `ai_advice_cache`, and `refresh_tokens` (stateful HttpOnly cookie rotation & reuse detection).
+   - 13 core academic tables aligned with `synthetic-data` (`users`, `admins`, `students`, `lecturers`, `curriculums`, `knowledge_blocks`, `program_structures`, `courses`, `course_assessments`, `course_prerequisites`, `semesters`, `classes`, `enrollments`), plus 4 advising tables (`advising_sessions`, `advising_messages`, `advising_appointments`, `advising_action_tasks`), `ai_advice_cache`, `refresh_tokens` (stateful HttpOnly cookie rotation & reuse detection), and `ml_jobs` (Admin ML sync/retrain lock & audit log).
 2. **English Exemption System (`final_score = 12.0` / `status = Exempted`)**:
 
    - For recognized language exemptions (`LA1003`..`LA1009`), score `12.0` is registered.
