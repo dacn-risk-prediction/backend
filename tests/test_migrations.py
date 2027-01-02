@@ -66,7 +66,7 @@ def test_ml_jobs_migration_upgrade_downgrade_and_single_active_index() -> None:
             sa.text(
                 """
                 INSERT INTO users (id, user_code, name, email, password_hash, role)
-                VALUES ('00000000-0000-0000-0000-000000000001', 'AD001', 'Admin', 'a@b.c', 'hash', 'admin')
+                VALUES ('00000000-0000-0000-0000-000000000001', 'AD00001', 'Admin', 'a@b.c', 'hash', 'admin')
                 """
             )
         )

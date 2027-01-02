@@ -24,13 +24,13 @@ class AcademicClassBase(BaseModel):
         default=None,
         max_length=20,
         description="Code of the semester when class is held",
-        examples=["HK231"],
+        examples=["S31"],
     )
     lecturer_id: str | None = Field(
         default=None,
         max_length=50,
         description="Staff code of the instructor",
-        examples=["GV1001"],
+        examples=["GV00001"],
     )
 
 
@@ -41,7 +41,7 @@ class AcademicClassCreate(AcademicClassBase):
         min_length=1,
         max_length=100,
         description="Unique class identifier",
-        examples=["HK231_CS101_L01"],
+        examples=["S31_CS101_L01"],
     )
 
 

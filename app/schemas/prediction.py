@@ -208,8 +208,8 @@ class ModelHealthResponse(BaseModel):
     status: str = Field(..., description="Service health status", examples=["ok"])
     service: str = Field(..., description="Service name", examples=["dacn-model-service"])
     model_status: str = Field(..., description="Model RAM loading status ('loaded' or 'not_loaded')", examples=["loaded"])
-    fail_threshold: float = Field(..., description="Decision threshold for course failure", examples=[0.9309])
-    total_records_cached: int = Field(..., description="Number of pre-cached enrollment records", examples=[424158])
+    fail_threshold: float = Field(..., description="Decision threshold for course failure", examples=[0.403846])
+    total_records_cached: int = Field(..., description="Number of pre-cached enrollment records", examples=[394788])
     metrics: dict[str, Any] = Field(default_factory=dict, description="Evaluation metrics of the loaded classifier")
 
     model_config = ConfigDict(from_attributes=True)
@@ -280,10 +280,10 @@ class ClassPredictionResponse(BaseModel):
     """Full class prediction payload returned to lecturer with analytics and student rankings."""
     class_id: str = Field(..., description="Class identifier", examples=["S61_CO1023_L02"])
     course_code: str = Field(..., description="Course code", examples=["CO1023"])
-    course_name: str | None = Field(default=None, description="Course title enriched by backend", examples=["Hệ điều hành"])
+    course_name: str | None = Field(default=None, description="Course title enriched by backend", examples=["Hệ thống số"])
     credits: int | None = Field(default=None, description="Course credits enriched by backend", examples=[3])
     class_group: str | None = Field(default=None, description="Class group code", examples=["L02"])
-    lecturer_name: str | None = Field(default=None, description="Lecturer full name", examples=["TS. Ngô Quốc An"])
+    lecturer_name: str | None = Field(default=None, description="Lecturer full name", examples=["Đặng Anh Phúc"])
     semester_code: str = Field(..., description="Academic term", examples=["S61"])
     inference_time_ms: float = Field(..., description="Model inference latency in milliseconds", examples=[78.78])
     analytics: ClassRiskAnalyticsResponse = Field(..., description="Class aggregated risk statistics")
@@ -480,7 +480,7 @@ class StudentWhatIfSimulateRequest(BaseModel):
     """Request payload for running a Graduation What-If simulation."""
     student_id: str = Field(..., min_length=1, max_length=50, examples=["SV252401"])
     target_degree_gpa: float = Field(..., ge=2.0, le=4.0, examples=[3.2])
-    remaining_semesters: int = Field(..., ge=1, le=12, examples=[2])
+    remaining_semesters: int = Field(..., ge=1, le=12, examples=[4])
     course_improvements: list[WhatIfCourseImprovementInput] = Field(default_factory=list)
     expected_remaining_gpa: float | None = Field(default=None, ge=0.0, le=4.0)
 
@@ -489,7 +489,7 @@ class StudentWhatIfRecommendRequest(BaseModel):
     """Request payload for Goal-Seeking optimal retake recommendation."""
     student_id: str = Field(..., min_length=1, max_length=50, examples=["SV252401"])
     target_degree_gpa: float = Field(..., ge=2.0, le=4.0, examples=[3.2])
-    remaining_semesters: int = Field(..., ge=1, le=12, examples=[2])
+    remaining_semesters: int = Field(..., ge=1, le=12, examples=[4])
     desired_max_remaining_gpa: float | None = Field(default=None, ge=0.0, le=4.0)
     assumed_retake_target_gpa4: float = Field(default=3.5, ge=1.0, le=4.0)
     include_all_completed: bool = Field(default=False)

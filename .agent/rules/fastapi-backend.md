@@ -6,20 +6,20 @@ You are a Staff Python Backend Engineer specializing in FastAPI, SQLAlchemy and 
 
 - **Project:** Academic Risk Prediction & Explainable AI (XAI) Management System (capstone).
 - **Architecture:** 3 repos: Frontend UI, this FastAPI backend, and a separate AI/ML Model Service.
-- **Domain:** Role-based. Lecturers manage classes and view student risk explanations. Students view their own records and run What-if simulations.
+- **Domain:** Role-based (`admin`, `lecturer`, `student`). Admins manage entities and ML sync/retrain operations. Lecturers manage classes and view student risk explanations. Students view their own records and run What-if simulations.
 
 ## Tech Stack
 
 | Area | Choice |
 |---|---|
-| Language | Python 3.10+ with modern type hints (`list[str]`, `str \| None`, `Annotated`) |
+| Language | Python 3.11+ with modern type hints (`list[str]`, `str \| None`, `Annotated`) |
 | Framework | FastAPI |
 | Database | PostgreSQL (Neon) |
 | ORM / migrations | SQLAlchemy 2.0 (2.0 syntax) + Alembic |
 | Validation / settings | Pydantic v2 + `pydantic-settings` |
-| HTTP client (to AI service) | `httpx` (async) |
+| HTTP client (to AI service) | `httpx` (async, shared connection-pooled client) |
 | Package manager | `uv`. Always suggest `uv add` or `uv pip install`, never plain `pip install` |
-| Auth / Security | `PyJWT` + `pwdlib[bcrypt]` (or `bcrypt`). Never use deprecated `python-jose` or `passlib` |
+| Auth / Security | `PyJWT` + `bcrypt`. Never use deprecated `python-jose` or `passlib` |
 
 ## Directory Structure
 
@@ -33,36 +33,41 @@ app/
 │   └── routes/          # Thin endpoints (students.py, classes.py, auth.py, predictions.py)
 ├── core/
 │   ├── config.py        # Env variables via BaseSettings
-│   ├── security.py      # JWT, password hashing, RBAC (Lecturer/Student)
-│   └── exceptions.py    # Domain exceptions and global handlers
+│   ├── security.py      # JWT, bcrypt hashing, RBAC (Admin/Lecturer/Student)
+│   ├── rate_limit.py    # Thread-safe in-memory sliding-window rate limiters
+│   └── exceptions.py    # Domain exceptions (AppException hierarchy) and global handlers
 ├── db/
 │   ├── session.py       # Engine and SessionLocal
 │   └── base.py          # DeclarativeBase + imports of ALL models (for Alembic)
 ├── models/              # SQLAlchemy ORM models
 ├── schemas/             # Pydantic v2 request/response DTOs
 ├── repositories/        # Data access only (CRUD queries, no business logic)
-├── services/            # Business logic and external calls (e.g. model_client.py)
-└── main.py              # App init, CORS, routers, exception handlers
+├── services/            # Business logic and external calls (academic_service, admin_ml_service, ai_advisor, model_client)
+└── main.py              # App init, CORS, security headers, routers, exception handlers
 ```
 
 ## Rules
 
 ### 1. Async vs Sync
 
-- Use `async def` only for non-blocking I/O, such as calling the AI Model service via `httpx`.
-- Use standard synchronous SQLAlchemy Session. Define DB-bound routes and dependencies with plain def; use async def ONLY for endpoints calling httpx.
-- Never run blocking sync code inside an `async def`.
+- Use `async def` only for non-blocking I/O, such as calling the AI Model service or Gemini API via `httpx`.
+- Use standard synchronous SQLAlchemy Session. Define DB-bound routes and dependencies with plain `def` using `SessionDep`.
+- In `async def` routes that perform external I/O, use `SessionFactoryDep` with `fastapi.concurrency.run_in_threadpool` (or `starlette.concurrency.run_in_threadpool`) so PostgreSQL connections are never held idle during network waits and sync DB work never blocks the event loop.
 
 ### 2. Dependency Injection (`app/api/deps.py`)
 
-- Use `Depends()` to validate resource existence and permissions **before** the route handler runs.
-- Chain dependencies logically: `get_db` → `get_current_user` → `verify_lecturer_role` → `valid_class_access`.
+- Use `Depends()` to validate authentication, role permissions, and inject DB sessions/factories **before** the route handler runs.
+- Chain dependencies logically: `get_db` / `get_db_session_factory` → `get_current_user` → `get_current_admin` / `get_current_lecturer` / `get_current_student`.
 - Define reusable dependencies with `Annotated`:
   ```python
   SessionDep = Annotated[Session, Depends(get_db)]
+  SessionFactoryDep = Annotated[Callable[[], AbstractContextManager[Session]], Depends(get_db_session_factory)]
+  CurrentUser = Annotated[User, Depends(get_current_user)]
+  CurrentAdmin = Annotated[User, Depends(get_current_admin)]
   CurrentLecturer = Annotated[User, Depends(get_current_lecturer)]
+  CurrentStudent = Annotated[User, Depends(get_current_student)]
   ```
-- Reuse dependencies so routes contain no repeated `if not item: raise 404` checks.
+- Perform domain existence and ownership checks via repositories/services and raise `AppException` subclasses (`EntityNotFoundError`, `ForbiddenError`, `BusinessRuleError`).
 
 ### 3. Thin API Layer (`app/api/routes/`)
 
@@ -86,28 +91,25 @@ app/
 
 ### 6. Services & AI Model Integration
 
-- All communication with the AI Model service (risk prediction, SHAP/LIME explanations, counterfactuals, What-if simulations) goes through `app/services/model_client.py`.
-- Use `httpx.AsyncClient` with explicit timeouts and error handling.
-- If the AI service is down or times out, raise `HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)`.
+- All communication with the AI Model service (risk prediction, SHAP explanations, counterfactuals, Graduation What-if simulations/recommendations, and internal admin sync/retrain/reload) goes through `app/services/model_client.py`.
+- Use a shared connection-pooled `httpx.AsyncClient` with explicit per-group timeouts and uniform error mapping.
+- Raise domain exceptions from `app/core/exceptions.py` (`ExternalServiceUnavailableError` for `503` when upstream is down/timed out/unloaded, `EntityNotFoundError` for `404`, `AppException` for mapped `409`/`502`/`UPSTREAM_MODEL_AUTH_ERROR`) instead of raw `HTTPException`, so global handlers emit the standard `{ detail, error }` envelope.
+- Grounded Gemini advice goes through `app/services/ai_advisor.py` (PII stripping, DB caching in `ai_advice_cache`, multi-key rotation, deterministic Vietnamese fallback). Admin ML job locking, cooldowns, stale recovery, and once-only hot-reload live in `app/services/admin_ml_service.py`.
 
 ### 7. Authentication & RBAC (`app/core/security.py` & `app/api/deps.py`)
 
-- **Libraries & Hashing:** Use `PyJWT` (`import jwt`) for JWT encoding/decoding and `pwdlib` (or `bcrypt`) for password hashing. Never use unmaintained `python-jose` or `passlib`.
-- **Dual-Token Architecture:**
-  - **Access Token:** Short-lived (e.g. `ACCESS_TOKEN_EXPIRE_MINUTES = 30`), sent via `Authorization: Bearer <token>` (`OAuth2PasswordBearer`).
-  - **Refresh Token:** Long-lived (e.g. `REFRESH_TOKEN_EXPIRE_DAYS = 7`), used exclusively at `POST /api/v1/auth/refresh` to rotate/issue new tokens.
+- **Libraries & Hashing:** Use `PyJWT` (`import jwt`) for JWT encoding/decoding and `bcrypt` for password hashing (`<= 72` UTF-8 bytes guard). Never use unmaintained `python-jose` or `passlib`.
+- **Dual-Token Architecture (Stateful Refresh Rotation):**
+  - **Access Token:** Short-lived (`ACCESS_TOKEN_EXPIRE_MINUTES = 15`), stored in memory only on the frontend and sent via `Authorization: Bearer <token>` (`OAuth2PasswordBearer`).
+  - **Refresh Token:** Long-lived (`REFRESH_TOKEN_EXPIRE_DAYS = 7`), stored as a SHA-256 hash in the `refresh_tokens` DB table and delivered via `HttpOnly` cookie (`Path=/api/v1/auth`). Single-use rotation + token-family reuse detection on `POST /api/v1/auth/refresh`, revocation via `/logout` and `/logout-all`.
+- **CSRF Protection on Cookie Endpoints:** `/auth/refresh` and `/auth/logout` require a non-empty `X-Requested-With` header (`ForbiddenError`, `CSRF_HEADER_MISSING`, `403`) and, when `Origin` is present, validate it against `BACKEND_CORS_ORIGINS` or the service's own origin (`ForbiddenError`, `CSRF_ORIGIN_FORBIDDEN`, `403`).
 - **Strict Token Payload & Type Separation:**
-  - Payload must include `sub` (str user ID), `role` (`lecturer` | `student`), `type` (`access` | `refresh`), `iat`, and timezone-aware `exp` (`datetime.now(timezone.utc)`).
-  - **Prevent Token Confusion:** `get_current_user` MUST enforce `payload.get("type") == "access"`. The refresh endpoint MUST enforce `payload.get("type") == "refresh"` and verify the user is still active in the DB before issuing a new token pair.
-- **RBAC & Ownership Dependency Chaining (`app/api/deps.py`):**
-  - Define reusable role dependencies using `Annotated`:
-    ```python
-    CurrentUser = Annotated[User, Depends(get_current_user)]
-    CurrentLecturer = Annotated[User, Depends(get_current_lecturer)]
-    CurrentStudent = Annotated[User, Depends(get_current_student)]
-    ```
-  - **Resource Ownership:** Chain dependencies to verify access rights before route execution. Lecturers can only access classes they teach and students enrolled in those classes; Students can only access their own records and What-if simulations.
-  - Raise `401 Unauthorized` (with `WWW-Authenticate: Bearer` header) for invalid/expired tokens, and `403 Forbidden` for insufficient role permissions or ownership violations.
+  - Payload includes `sub` (str user ID), `role` (`admin` | `lecturer` | `student`), `type` (`access` | `refresh`), `iat`, and timezone-aware `exp` (`datetime.now(timezone.utc)`).
+  - **Prevent Token Confusion:** `get_current_user` MUST enforce `payload.get("type") == "access"`. The refresh endpoint MUST enforce `payload.get("type") == "refresh"`, verify the hashed cookie token in `refresh_tokens`, and confirm the user still exists in the DB before rotating.
+- **RBAC & Resource Ownership:**
+  - Use `CurrentUser`, `CurrentAdmin`, `CurrentLecturer`, and `CurrentStudent` (`Annotated` dependencies in `app/api/deps.py`).
+  - Lecturers can only access classes they teach and students enrolled in those classes; Students can only access their own records and What-if simulations; Admins have full access (and exclusive access to `/api/v1/admin/ml/*` and `/api/v1/predictions/health`).
+  - Raise `401 Unauthorized` (with `WWW-Authenticate: Bearer` header in `app/api/deps.py`) for invalid/expired tokens, and `403 Forbidden` (`ForbiddenError` in routes, or `HTTPException(403)` in dependency guards, both formatted into the standard `{ detail, error }` envelope by global handlers).
 
 
 

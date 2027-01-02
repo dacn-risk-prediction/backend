@@ -19,8 +19,8 @@ from tests.conftest import auth_headers
 
 def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str, class_id: str) -> None:
     """Seed realistic curriculum, blocks, courses, and mixed enrollments (graded, retaken, exempted, pending, dropped)."""
-    sem_past_1 = Semester(semester_code="HK241", academic_year="2024-2025", term=1, is_active=False)
-    sem_past_2 = Semester(semester_code="HK242", academic_year="2024-2025", term=2, is_active=False)
+    sem_past_1 = Semester(semester_code="S41", academic_year="2024-2025", term=1, is_active=False)
+    sem_past_2 = Semester(semester_code="S42", academic_year="2024-2025", term=2, is_active=False)
 
     # Curriculum major_name has Vietnamese diacritics while student.major is ASCII 'Khoa hoc May tinh'
     curr = Curriculum(
@@ -107,11 +107,11 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
     )
 
     # Enrollment history for student:
-    # 1. CO1007 attempted in HK241 (D, 1.0) and retaken/improved in HK242 (C+, 2.5) -> best 2.5, retake=4 credits
-    # 2. MT1003 passed in HK241 (B, 3.0) -> 4 credits
+    # 1. CO1007 attempted in S41 (D, 1.0) and retaken/improved in S42 (C+, 2.5) -> best 2.5, retake=4 credits
+    # 2. MT1003 passed in S41 (B, 3.0) -> 4 credits
     # 3. LA1003 exempted English (final_score=12.0, gpa_4=None, passed=True) -> counted in passed (2cr) but excluded from graded/CPA
-    # 4. CO2017 ongoing in HK261 (passed=None) with lecturer's class_id -> establishes lecturer teaching relationship, excluded from snapshot GPA
-    # 5. LA1005 dropped in HK242 -> ignored completely
+    # 4. CO2017 ongoing in S61 (passed=None) with lecturer's class_id -> establishes lecturer teaching relationship, excluded from snapshot GPA
+    # 5. LA1005 dropped in S42 -> ignored completely
     # Graded passed = CO1007 (4cr @ 2.5 = 10) + MT1003 (4cr @ 3.0 = 12) => CPA = 22/8 = 2.75; graded credits = 8.0; total passed = 10.0
     # Uncompleted in curriculum: CO2003 (4cr, CORE, HK3), LA1005 (2cr, FOREIGN_LANG, HK2), CO2017 (3cr, CORE, HK4)
     db_session.add_all(
@@ -119,7 +119,7 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
             Enrollment(
                 student_id=student_id,
                 course_code="CO1007",
-                semester_code="HK241",
+                semester_code="S41",
                 retaken=False,
                 final_score=4.5,
                 gpa_4=1.0,
@@ -130,7 +130,7 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
             Enrollment(
                 student_id=student_id,
                 course_code="CO1007",
-                semester_code="HK242",
+                semester_code="S42",
                 retaken=True,
                 final_score=6.8,
                 gpa_4=2.5,
@@ -141,7 +141,7 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
             Enrollment(
                 student_id=student_id,
                 course_code="MT1003",
-                semester_code="HK241",
+                semester_code="S41",
                 retaken=False,
                 final_score=7.6,
                 gpa_4=3.0,
@@ -152,7 +152,7 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
             Enrollment(
                 student_id=student_id,
                 course_code="LA1003",
-                semester_code="HK241",
+                semester_code="S41",
                 retaken=False,
                 final_score=12.0,
                 gpa_4=None,
@@ -164,7 +164,7 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
                 student_id=student_id,
                 class_id=class_id,
                 course_code="CO2017",
-                semester_code="HK261",
+                semester_code="S61",
                 retaken=False,
                 passed=None,
                 status=None,
@@ -172,7 +172,7 @@ def _seed_what_if_curriculum_and_transcript(db_session: Session, student_id: str
             Enrollment(
                 student_id=student_id,
                 course_code="LA1005",
-                semester_code="HK242",
+                semester_code="S42",
                 retaken=False,
                 gpa_4=0.0,
                 passed=False,
@@ -320,11 +320,11 @@ def test_what_if_context_snapshot_rules_and_rbac(
     assert res_admin.status_code == status.HTTP_200_OK
 
     res_404 = client.get(
-        "/api/v1/predictions/students/9999999/what-if/context",
+        "/api/v1/predictions/students/SV999999/what-if/context",
         headers=auth_headers(admin_user),
     )
     assert res_404.status_code == status.HTTP_404_NOT_FOUND
-    assert res_404.json()["detail"] == "Student '9999999' not found"
+    assert res_404.json()["detail"] == "Student 'SV999999' not found"
 
 
 def test_what_if_context_ineligible_freshman_and_graduated_return_200(
@@ -380,7 +380,7 @@ def test_what_if_context_ineligible_freshman_and_graduated_return_200(
     assert "chưa có học phần tích lũy" in freshman_rec_400.json()["detail"]
 
     # Graduated student (passed CO4337)
-    sem_past = Semester(semester_code="HK252", academic_year="2025-2026", term=2, is_active=False)
+    sem_past = Semester(semester_code="S52", academic_year="2025-2026", term=2, is_active=False)
     thesis = Course(course_code="CO4337", course_name="Do an Tot nghiep", credits=4)
     db_session.add_all([sem_past, thesis])
     db_session.flush()
@@ -388,7 +388,7 @@ def test_what_if_context_ineligible_freshman_and_graduated_return_200(
         Enrollment(
             student_id=student_user.user_code,
             course_code="CO4337",
-            semester_code="HK252",
+            semester_code="S52",
             final_score=9.0,
             gpa_4=4.0,
             letter_grade="A",
@@ -615,7 +615,7 @@ def test_failed_course_not_yet_passed_appears_only_in_uncompleted_courses(
         Enrollment(
             student_id=student_user.user_code,
             course_code="CO2003",
-            semester_code="HK242",
+            semester_code="S42",
             retaken=False,
             final_score=3.2,
             gpa_4=0.0,

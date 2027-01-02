@@ -38,7 +38,7 @@ class SemesterCreate(SemesterBase):
         min_length=1,
         max_length=20,
         description="Unique semester identifier code",
-        examples=["HK231"],
+        examples=["S31"],
     )
 
 

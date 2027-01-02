@@ -18,7 +18,7 @@ class UserBase(BaseModel):
         min_length=1,
         max_length=50,
         description="Unique student ID or staff code",
-        examples=["1321556", "GV001"],
+        examples=["SV321556", "GV00001"],
     )
     name: str = Field(
         ...,

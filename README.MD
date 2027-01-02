@@ -31,7 +31,7 @@ flowchart TD
     end
 
     subgraph ServiceLayer [Business & External AI Layer]
-        Routes --> Services["app/services/\n- academic_service.py (GPA, CPA, What-If Snapshot)\n- model_client.py (Pooled Async Client -> :8001)\n- ai_advisor.py (Gemini Interactions API & Cache)"]
+        Routes --> Services["app/services/\n- academic_service.py (GPA, CPA, What-If Snapshot)\n- admin_ml_service.py (Sync, Retrain, Lock, Reload)\n- model_client.py (Pooled Async Client -> :8001)\n- ai_advisor.py (Gemini Interactions API & Cache)"]
         Services -->|HTTP| ModelSvc[(AI/ML Model Service :8001)]
         Services -->|HTTPS PII-free| Gemini[(Gemini Interactions API)]
     end
@@ -62,14 +62,14 @@ flowchart TD
 ```text
 backend/
 ├── alembic/                 # Database migration scripts & environment
-│   ├── versions/            # Versioned migration files (11 revisions)
+│   ├── versions/            # Versioned migration files (12 revisions)
 │   ├── env.py               # Migration runner reading settings.DATABASE_URL
 │   └── README               # Alembic operational guide
 ├── app/
 │   ├── api/                 # API Presentation Layer
 │   │   ├── deps.py          # Dependencies: SessionDep, SessionFactoryDep, CurrentUser/Admin/Lecturer/Student
-│   │   ├── router.py        # Central aggregator for all 12 endpoint sub-routers
-│   │   └── routes/          # Thin API route handlers (auth, users, admins, students, lecturers, courses, curriculums, semesters, classes, enrollments, predictions, advising)
+│   │   ├── router.py        # Central aggregator for all 13 endpoint sub-routers
+│   │   └── routes/          # Thin API route handlers (auth, users, admins, admin_ml, students, lecturers, courses, curriculums, semesters, classes, enrollments, predictions, advising)
 │   ├── core/                # Core configurations, Security & Resilience
 │   │   ├── config.py        # Environment variables via pydantic-settings & production secret validation
 │   │   ├── exceptions.py    # Domain exceptions (AppException hierarchy) & global JSON error handlers
@@ -89,11 +89,12 @@ backend/
 │   │   ├── curriculum.py    # Curriculum, KnowledgeBlock, ProgramStructure models
 │   │   ├── enrollment.py    # Enrollment model (grades & performance)
 │   │   ├── lecturer.py      # Lecturer model (lecturers)
+│   │   ├── ml_job.py        # MlJob model (ml_jobs: Admin sync/retrain lock & audit log)
 │   │   ├── refresh_token.py # RefreshToken model (stateful HttpOnly cookie rotation & reuse detection)
 │   │   ├── semester.py      # Semester model (academic year, term, is_active, withdraw_deadline)
 │   │   ├── student.py       # Student model (academic & socio-economic profile)
 │   │   └── user.py          # User model (accounts & authentication)
-│   ├── repositories/        # Data Access Layer (CRUD queries, GPA calculations, advising, AI cache, auth sessions)
+│   ├── repositories/        # Data Access Layer (CRUD queries, GPA calculations, advising, AI cache, auth sessions, ML jobs)
 │   │   ├── academic_class.py
 │   │   ├── admin.py
 │   │   ├── advising.py
@@ -103,17 +104,19 @@ backend/
 │   │   ├── curriculum.py
 │   │   ├── enrollment.py
 │   │   ├── lecturer.py
+│   │   ├── ml_job.py
 │   │   ├── refresh_token.py
 │   │   ├── semester.py
 │   │   ├── student.py
 │   │   └── user.py
-│   ├── schemas/             # Pydantic v2 DTOs (Request / Response validation across all 12 modules)
+│   ├── schemas/             # Pydantic v2 DTOs (Request / Response validation across all 13 modules)
 │   ├── services/            # Business logic & external integrations
 │   │   ├── academic_service.py # GPA/CPA, graduation (CO4337), current term, Graduation What-If snapshot
+│   │   ├── admin_ml_service.py # Admin ML sync/retrain orchestration, cooldown, stale recovery & auto-reload
 │   │   ├── ai_advisor.py    # Grounded Gemini AI advice (PII stripping, key rotation, DB cache, fallback)
 │   │   └── model_client.py  # Pooled async httpx client for AI/ML Model Service (:8001)
 │   └── main.py              # FastAPI app entrypoint, lifespan hooks, CORS, security headers & exception handlers
-├── tests/                   # Automated pytest suite (advising, auth, admins, what-if, migrations, predictions, RBAC)
+├── tests/                   # Automated pytest suite (admin_ml, advising, auth, admins, what-if, migrations, predictions, RBAC)
 ├── .env.example             # Template for environment variables
 ├── Dockerfile               # Multi-stage non-root production image powered by uv
 ├── alembic.ini              # Alembic root configuration
@@ -175,8 +178,8 @@ erDiagram
 | **Course & Assessment**     | `courses`              | `course_code`            | Master course catalog with official names and credit weights                                                                          |
 |                                   | `course_assessments`   | `course_code`            | Course grading weights (`quiz`, `lab`, `btl`, `giua_ky`, `cuoi_ky`)                                                         |
 |                                   | `course_prerequisites` | `course_prerequisite_id` | Course prerequisite and co-requisite requirements                                                                                     |
-| **Term & Academic Classes** | `semesters`            | `semester_code`          | Academic term calendar (`HK201` to `HK261`) with `is_active` active term flag and optional `withdraw_deadline`                  |
-|                                   | `classes`              | `class_id`               | Course sections per semester (e.g. `HK261_CO2003_L01`) linked to lecturers                                                          |
+| **Term & Academic Classes** | `semesters`            | `semester_code`          | Academic term calendar (`S01` to `S61`) with `is_active` active term flag and optional `withdraw_deadline`                  |
+|                                   | `classes`              | `class_id`               | Course sections per semester (e.g. `S61_CO2003_L01`) linked to lecturers                                                          |
 | **Enrollment & Grades**     | `enrollments`          | `id` (UUID)              | Detailed grade records, exam components, GPA 4.0, pass status, and English exemptions (`final_score = 12.0`)                        |
 | **Advising & Intervention** | `advising_sessions`    | `id` (UUID)              | Advising channels unique per `(student_id, lecturer_id, course_code, semester_code)`                                                  |
 |                                   | `advising_messages`    | `id` (UUID)              | Chronological notices, replies, task notices, and appointment notices with `is_read` / `read_at` tracking                           |
@@ -524,7 +527,7 @@ FastAPI generates automated, interactive API documentation:
    - `students` table incorporates academic and degree requirements context: `program`, `specialization`, `english_pass`, and accumulated social work days `ctxh_days`.
 4. **Active Term & Withdraw Deadline Resolution**:
 
-   - Semesters maintain an `is_active` boolean column (`HK261` currently active) and optional `withdraw_deadline` used by counterfactual advising (`can_withdraw_hint`).
+   - Semesters maintain an `is_active` boolean column (`S61` currently active) and optional `withdraw_deadline` used by counterfactual advising (`can_withdraw_hint`).
    - `GET /api/v1/semesters/active`: Fetches the currently running semester.
    - `GET /api/v1/students/{student_id}/current`: Automatically resolves the active term and returns enrolled courses with class code, section group, credit weight, and lecturer names.
 5. **Student Academic Performance & Graduation Assessment**:

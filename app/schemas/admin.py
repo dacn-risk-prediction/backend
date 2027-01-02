@@ -21,7 +21,7 @@ class AdminCreate(AdminBase):
         min_length=1,
         max_length=50,
         description="Admin code referencing users.user_code",
-        examples=["AD001"],
+        examples=["AD00001"],
     )
     user_id: uuid.UUID | None = Field(
         default=None,

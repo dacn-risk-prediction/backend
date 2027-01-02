@@ -38,7 +38,7 @@ def test_student_prediction_enrichment_and_ownership(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -46,14 +46,14 @@ def test_student_prediction_enrichment_and_ownership(
 
     mock_payload = {
         "student_id": student_user.user_code,
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "total_courses": 1,
         "at_risk_count": 0,
         "predicted_semester_gpa4": 3.0,
         "courses": [
             {
                 "course_code": "CO2017",
-                "semester_code": "HK261",
+                "semester_code": "S61",
                 "record_status": None,
                 "fail_probability": 0.12,
                 "predicted_course_fail": 0,
@@ -77,7 +77,7 @@ def test_student_prediction_enrichment_and_ownership(
     course_item = res.json()["courses"][0]
     assert course_item["course_name"] == "He dieu hanh"
     assert course_item["credits"] == 3
-    assert course_item["class_id"] == "HK261_CO2017_L01"
+    assert course_item["class_id"] == "S61_CO2017_L01"
     assert course_item["lecturer_name"] == "TS. Nguyen Van B"
 
     # Student CANNOT access another student's predictions
@@ -104,7 +104,7 @@ def test_class_prediction_rbac_and_enrichment(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
         )
     )
     db_session.commit()
@@ -112,7 +112,7 @@ def test_class_prediction_rbac_and_enrichment(
     mock_class_payload = {
         "class_id": academic_class.class_id,
         "course_code": "CO2017",
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "inference_time_ms": 42.5,
         "analytics": {
             "total_students": 1,
@@ -191,7 +191,7 @@ def _sample_counterfactual_payload(student_id: str) -> dict[str, object]:
     return {
         "student_id": student_id,
         "course_code": "CO2017",
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "target_goal": "GRADE_B",
         "already_at_target": False,
         "is_feasible": True,
@@ -268,7 +268,7 @@ def test_counterfactual_rbac_enrichment_and_withdraw_deadline_guard(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -298,7 +298,7 @@ def test_counterfactual_rbac_enrichment_and_withdraw_deadline_guard(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "target_goal": "GRADE_B",
         },
         headers=auth_headers(student_user),
@@ -307,7 +307,7 @@ def test_counterfactual_rbac_enrichment_and_withdraw_deadline_guard(
     body = res.json()
     assert body["course_name"] == "He dieu hanh"
     assert body["credits"] == 3
-    assert body["class_id"] == "HK261_CO2017_L01"
+    assert body["class_id"] == "S61_CO2017_L01"
     assert body["lecturer_name"] == "TS. Nguyen Van B"
     assert body["plans"][0]["plan_id"] == "cf_1"
     assert body["recommendations"][0]["can_withdraw_hint"] is False
@@ -327,7 +327,7 @@ def test_counterfactual_rbac_enrichment_and_withdraw_deadline_guard(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "target_goal": "GRADE_B",
         },
         headers=auth_headers(student_user),
@@ -349,7 +349,7 @@ def test_counterfactual_rbac_enrichment_and_withdraw_deadline_guard(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "target_goal": "GRADE_B",
         },
         headers=auth_headers(student_user),
@@ -372,7 +372,7 @@ def test_advise_ai_pii_anonymization_and_cache_hit(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -416,7 +416,7 @@ def test_advise_ai_pii_anonymization_and_cache_hit(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "target_goal": "GRADE_B",
         },
         headers=auth_headers(student_user),
@@ -446,7 +446,7 @@ def test_advise_ai_pii_anonymization_and_cache_hit(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "target_goal": "GRADE_B",
         },
         headers=auth_headers(student_user),
@@ -472,7 +472,7 @@ def test_advise_ai_resilience_fallback_on_429_and_timeout(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -535,7 +535,7 @@ def test_advise_ai_round_robin_key_rotation_and_429_failover(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -649,9 +649,9 @@ def test_ai_advice_cache_upsert_recovers_from_concurrent_integrity_error(
     ai_advice_cache_repo.upsert(
         db_session,
         input_hash="race-hash-123",
-        student_id="2610001",
+        student_id="SV610001",
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         scenario_code="EARLY_WEAK_START_RECOVERABLE",
         advice_markdown="- Initial concurrent advice",
         model_name="gemini-3.5-flash-lite",
@@ -674,9 +674,9 @@ def test_ai_advice_cache_upsert_recovers_from_concurrent_integrity_error(
     recovered = ai_advice_cache_repo.upsert(
         db_session,
         input_hash="race-hash-123",
-        student_id="2610001",
+        student_id="SV610001",
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         scenario_code="EARLY_WEAK_START_RECOVERABLE",
         advice_markdown="- Updated after IntegrityError rollback",
         model_name="gemini-3.5-flash-lite",
@@ -695,7 +695,7 @@ def test_graduated_student_blocked_on_counterfactual_and_advise_ai(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     student_user = seeded_entities["student_user"]
-    sem_past = Semester(semester_code="HK252", academic_year="2025-2026", term=2, is_active=False)
+    sem_past = Semester(semester_code="S52", academic_year="2025-2026", term=2, is_active=False)
     thesis = Course(course_code="CO4337", course_name="Do an Tot nghiep", credits=4)
     db_session.add_all([sem_past, thesis])
     db_session.flush()
@@ -703,7 +703,7 @@ def test_graduated_student_blocked_on_counterfactual_and_advise_ai(
         Enrollment(
             student_id=student_user.user_code,
             course_code="CO4337",
-            semester_code="HK252",
+            semester_code="S52",
             final_score=9.0,
             gpa_4=4.0,
             letter_grade="A",
@@ -785,7 +785,7 @@ def test_advise_ai_400_aborts_rotation_empty_200_logs_and_cache_write_failure_sa
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -944,7 +944,7 @@ def test_prediction_preserves_model_v2_shap_visual_meta_letter_grade_and_overloa
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -988,7 +988,7 @@ def test_prediction_preserves_model_v2_shap_visual_meta_letter_grade_and_overloa
 
     mock_course_payload = {
         "course_code": "CO2017",
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "record_status": None,
         "fail_probability": 0.42,
         "predicted_course_fail": 0,
@@ -1047,7 +1047,7 @@ def test_prediction_preserves_model_v2_shap_visual_meta_letter_grade_and_overloa
     assert cf_body["top_shap_factors"][2]["category"] == "PREREQUISITE"
     assert cf_body["top_shap_factors"][2]["evidence"] == "CO1005: 4.5/10"
     overload_rec = next(r for r in cf_body["recommendations"] if r["scenario_code"] == "SEMESTER_OVERLOAD_RISK")
-    # HK261 in test fixture has no withdraw_deadline -> backend forces can_withdraw_hint=False
+    # S61 in test fixture has no withdraw_deadline -> backend forces can_withdraw_hint=False
     assert overload_rec["can_withdraw_hint"] is False
 
     # Anonymized Gemini prompt preserves structured XAI metadata without leaking student_id

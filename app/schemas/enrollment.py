@@ -8,13 +8,13 @@ class EnrollmentBase(BaseModel):
         default=None,
         max_length=50,
         description="Student ID code",
-        examples=["2617037"],
+        examples=["SV617037"],
     )
     class_id: str | None = Field(
         default=None,
         max_length=100,
         description="Class ID identifier",
-        examples=["HK131_LA1003_L01"],
+        examples=["S01_LA1003_L01"],
     )
     course_code: str | None = Field(
         default=None,
@@ -26,7 +26,7 @@ class EnrollmentBase(BaseModel):
         default=None,
         max_length=20,
         description="Semester code identifier",
-        examples=["HK131"],
+        examples=["S01"],
     )
     retaken: bool | None = Field(
         default=False,

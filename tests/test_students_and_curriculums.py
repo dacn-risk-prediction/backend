@@ -22,9 +22,9 @@ def test_create_student_persists_all_business_fields(
 ) -> None:
     admin_user = seeded_entities["admin_user"]
     user = User(
-        user_code="2699999",
+        user_code="SV699999",
         name="New Student",
-        email="new2699999@hcmut.edu.vn",
+        email="newSV699999@hcmut.edu.vn",
         password_hash=get_password_hash("Password123!"),
         role=ROLE_STUDENT,
     )
@@ -32,7 +32,7 @@ def test_create_student_persists_all_business_fields(
     db_session.commit()
 
     payload = {
-        "student_id": "2699999",
+        "student_id": "SV699999",
         "cohort": "K26",
         "major": "Khoa hoc May tinh",
         "program": "high-quality",
@@ -56,7 +56,7 @@ def test_student_summary_excludes_exempted_english_from_gpa_and_detects_graduati
     seeded_entities: dict[str, object],
 ) -> None:
     student = seeded_entities["student"]
-    sem_past = Semester(semester_code="HK252", academic_year="2025-2026", term=2, is_active=False)
+    sem_past = Semester(semester_code="S52", academic_year="2025-2026", term=2, is_active=False)
     la1003 = Course(course_code="LA1003", course_name="Anh van 1", credits=2)
     co4337 = Course(course_code="CO4337", course_name="Do an Tot nghiep", credits=4)
     db_session.add_all([sem_past, la1003, co4337])
@@ -66,7 +66,7 @@ def test_student_summary_excludes_exempted_english_from_gpa_and_detects_graduati
     e1 = Enrollment(
         student_id=student.student_id,
         course_code="LA1003",
-        semester_code="HK252",
+        semester_code="S52",
         final_score=12.0,
         gpa_4=None,
         passed=True,
@@ -76,7 +76,7 @@ def test_student_summary_excludes_exempted_english_from_gpa_and_detects_graduati
     e2 = Enrollment(
         student_id=student.student_id,
         course_code="CO2017",
-        semester_code="HK252",
+        semester_code="S52",
         final_score=7.5,
         gpa_4=3.0,
         passed=True,
@@ -86,7 +86,7 @@ def test_student_summary_excludes_exempted_english_from_gpa_and_detects_graduati
     e3 = Enrollment(
         student_id=student.student_id,
         course_code="CO4337",
-        semester_code="HK252",
+        semester_code="S52",
         final_score=9.0,
         gpa_4=4.0,
         passed=True,
@@ -185,8 +185,8 @@ def test_student_summary_deduplicates_retaken_improved_courses_and_handles_null_
     seeded_entities: dict[str, object],
 ) -> None:
     student = seeded_entities["student"]
-    sem_past = Semester(semester_code="HK251", academic_year="2025-2026", term=1, is_active=False)
-    sem_past2 = Semester(semester_code="HK252", academic_year="2025-2026", term=2, is_active=False)
+    sem_past = Semester(semester_code="S51", academic_year="2025-2026", term=1, is_active=False)
+    sem_past2 = Semester(semester_code="S52", academic_year="2025-2026", term=2, is_active=False)
     db_session.add_all([sem_past, sem_past2])
     db_session.flush()
 
@@ -194,7 +194,7 @@ def test_student_summary_deduplicates_retaken_improved_courses_and_handles_null_
     e1 = Enrollment(
         student_id=student.student_id,
         course_code="CO2017",
-        semester_code="HK251",
+        semester_code="S51",
         final_score=6.0,
         gpa_4=2.0,
         passed=True,
@@ -204,7 +204,7 @@ def test_student_summary_deduplicates_retaken_improved_courses_and_handles_null_
     e2 = Enrollment(
         student_id=student.student_id,
         course_code="CO2017",
-        semester_code="HK252",
+        semester_code="S52",
         retaken=True,
         final_score=9.0,
         gpa_4=4.0,
@@ -251,7 +251,7 @@ def test_delete_class_and_student_blocked_when_graded_enrollments_exist(
         student_id=student.student_id,
         class_id=academic_class.class_id,
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         final_score=8.0,
         gpa_4=3.5,
         passed=True,
@@ -270,25 +270,25 @@ def test_delete_class_and_student_blocked_when_graded_enrollments_exist(
 
     # 2. Newly created / ungraded draft class & test student CAN be deleted cleanly (204)
     draft_user = User(
-        user_code="2698888",
+        user_code="SV698888",
         name="Draft Student",
-        email="draft2698888@hcmut.edu.vn",
+        email="draftSV698888@hcmut.edu.vn",
         password_hash=get_password_hash("Password123!"),
         role=ROLE_STUDENT,
     )
     db_session.add(draft_user)
     db_session.flush()
     draft_student = Student(
-        student_id="2698888",
+        student_id="SV698888",
         user_id=draft_user.id,
         cohort="K26",
         major="Khoa hoc May tinh",
     )
     draft_class = AcademicClass(
-        class_id="HK261_CO2017_L99",
+        class_id="S61_CO2017_L99",
         class_group="L99",
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         lecturer_id=seeded_entities["lecturer"].lecturer_id,
     )
     db_session.add_all([draft_student, draft_class])
@@ -297,7 +297,7 @@ def test_delete_class_and_student_blocked_when_graded_enrollments_exist(
         student_id=draft_student.student_id,
         class_id=draft_class.class_id,
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         status="enrolled",
     )
     db_session.add(ungraded_enr)

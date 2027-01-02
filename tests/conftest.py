@@ -89,7 +89,7 @@ def seeded_entities(db_session: Session) -> dict[str, object]:
     pw_hash = get_password_hash("Password123!")
 
     admin_user = User(
-        user_code="AD001",
+        user_code="AD00001",
         name="Admin One",
         email="admin1@hcmut.edu.vn",
         password_hash=pw_hash,
@@ -97,7 +97,7 @@ def seeded_entities(db_session: Session) -> dict[str, object]:
         title="Manager",
     )
     lecturer_user = User(
-        user_code="GV1001",
+        user_code="GV00001",
         name="TS. Nguyen Van B",
         email="gv1001@hcmut.edu.vn",
         password_hash=pw_hash,
@@ -105,7 +105,7 @@ def seeded_entities(db_session: Session) -> dict[str, object]:
         title="TS",
     )
     other_lecturer_user = User(
-        user_code="GV1002",
+        user_code="GV00002",
         name="ThS. Tran Thi C",
         email="gv1002@hcmut.edu.vn",
         password_hash=pw_hash,
@@ -113,14 +113,14 @@ def seeded_entities(db_session: Session) -> dict[str, object]:
         title="ThS",
     )
     student_user = User(
-        user_code="2610001",
+        user_code="SV610001",
         name="Le Minh A",
         email="student1@hcmut.edu.vn",
         password_hash=pw_hash,
         role=ROLE_STUDENT,
     )
     other_student_user = User(
-        user_code="2610002",
+        user_code="SV610002",
         name="Pham Van D",
         email="student2@hcmut.edu.vn",
         password_hash=pw_hash,
@@ -162,7 +162,7 @@ def seeded_entities(db_session: Session) -> dict[str, object]:
         ctxh_days=6,
     )
     semester = Semester(
-        semester_code="HK261",
+        semester_code="S61",
         academic_year="2026-2027",
         term=1,
         is_active=True,
@@ -176,7 +176,7 @@ def seeded_entities(db_session: Session) -> dict[str, object]:
     db_session.flush()
 
     academic_class = AcademicClass(
-        class_id="HK261_CO2017_L01",
+        class_id="S61_CO2017_L01",
         class_group="L01",
         course_code=course.course_code,
         semester_code=semester.semester_code,

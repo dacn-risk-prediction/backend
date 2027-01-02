@@ -26,9 +26,10 @@
    - [Enrollments &amp; Grades](#enrollments--grades)
    - [Predictions &amp; Explainable AI (XAI)](#predictions--explainable-ai-xai)
    - [Academic Advising &amp; Two-Way Messaging](#academic-advising--two-way-messaging)
+   - [Admin ML Operations](#admin-ml-operations-apiv1adminml)
    - [System Health](#system-health)
 5. [TypeScript Interfaces &amp; DTOs](#5-typescript-interfaces--dtos)
-6. [Axios API Client Example with Token Refresh](#6-axios-api-client-example-with-token-refresh)
+6. [Frontend Auth Architecture (In-Memory Access Token + HttpOnly Refresh Cookie)](#6-frontend-auth-architecture-in-memory-access-token--httponly-refresh-cookie)
 
 ---
 
@@ -56,7 +57,7 @@ The system utilizes **JWT (JSON Web Token)** authentication with token separatio
 | **Refresh Token** | Long-lived (7 days)  | **`HttpOnly; Secure; SameSite=Lax` Cookie** (`Path=/api/v1/auth`) | Managed by browser only; single-use rotation + DB reuse detection |
 
 > [!IMPORTANT]
-> **Allowlist RBAC & CSRF**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, and `GET /health` do not require a Bearer Access Token. Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`) require the custom CSRF header `X-Requested-With: XMLHttpRequest` and validate `Origin` against `BACKEND_CORS_ORIGINS`. Every other endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
+> **Allowlist RBAC & CSRF**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, and `GET /health` do not require a Bearer Access Token. Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`) require a non-empty `X-Requested-With` CSRF header (e.g. `XMLHttpRequest`); if the `Origin` header is present, it must match `BACKEND_CORS_ORIGINS` or this service's own origin (`{scheme}://{host}`). Every other endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
 
 ### Authorization Header
 
@@ -102,12 +103,12 @@ All error responses from global exception handlers (`app/core/exceptions.py`) pr
 
 ```json
 {
-  "detail": "Student '2617037' not found",
+  "detail": "Student 'SV617037' not found",
   "error": {
     "code": "ENTITY_NOT_FOUND",
-    "message": "Student '2617037' not found",
+    "message": "Student 'SV617037' not found",
     "status": 404,
-    "path": "/api/v1/students/2617037",
+    "path": "/api/v1/students/SV617037",
     "timestamp": "2026-12-03T03:00:00.000000+00:00",
     "details": null
   }
@@ -115,7 +116,7 @@ All error responses from global exception handlers (`app/core/exceptions.py`) pr
 ```
 
 Common machine-readable `error.code` values:
-- `UNAUTHORIZED` (`401`), `FORBIDDEN` (`403`), `BUSINESS_RULE_VIOLATION` (`400`)
+- `UNAUTHORIZED` (`401`), `FORBIDDEN` (`403`), `CSRF_HEADER_MISSING` (`403`), `CSRF_ORIGIN_FORBIDDEN` (`403`), `BUSINESS_RULE_VIOLATION` (`400`), `GRADED_ENROLLMENTS_EXIST` (`400`)
 - `ENTITY_NOT_FOUND` (`404`), `ENTITY_ALREADY_EXISTS` (`409`), `DATABASE_INTEGRITY_ERROR` (`409`), `INVALID_APPOINTMENT_STATE` (`409`), `ML_JOB_CONFLICT` (`409`)
 - `VALIDATION_ERROR` (`422`), `RATE_LIMIT_EXCEEDED` (`429`), `ML_COOLDOWN_ACTIVE` (`429`, with `Retry-After` header and `error.details.retry_after_seconds`)
 - `UPSTREAM_MODEL_ERROR` (`502`, or `400`/`422` forwarded from Model Service), `UPSTREAM_MODEL_AUTH_ERROR` (`502` on internal admin secret mismatch), `EXTERNAL_SERVICE_UNAVAILABLE` (`503`), `INTERNAL_SERVER_ERROR` (`500`)
@@ -249,7 +250,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   ```json
   {
     "id": "123e4567-e89b-12d3-a456-426614174000",
-    "user_code": "2617037",
+    "user_code": "SV617037",
     "name": "Nguyen Van A",
     "email": "vana@university.edu.vn",
     "role": "student",
@@ -280,7 +281,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "user_code": "2617037",
+    "user_code": "SV617037",
     "name": "Nguyen Van A",
     "email": "vana@university.edu.vn",
     "role": "student",
@@ -350,7 +351,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     "active_classes_count": 340,
     "semesters_count": 16,
     "curriculums_count": 12,
-    "active_semester_code": "HK261"
+    "active_semester_code": "S61"
   }
   ```
 
@@ -372,7 +373,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "admin_id": "AD001",
+    "admin_id": "AD00001",
     "department": "Phong Dao Tao",
     "user_id": "123e4567-e89b-12d3-a456-426614174000"
   }
@@ -421,7 +422,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   ```json
   [
     {
-      "student_id": "2617037",
+      "student_id": "SV617037",
       "cohort": "K26",
       "major": "Khoa hoc May tinh",
       "program": "Dai tra",
@@ -442,7 +443,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "student_id": "2617037",
+    "student_id": "SV617037",
     "cohort": "K26",
     "major": "Khoa hoc May tinh",
     "program": "Dai tra",
@@ -464,7 +465,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Response (`200 OK`)**:
   ```json
   {
-    "student_id": "2617037",
+    "student_id": "SV617037",
     "cohort": "K26",
     "major": "Khoa hoc May tinh",
     "program": "Dai tra",
@@ -474,7 +475,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     "user_id": "123e4567-e89b-12d3-a456-426614174000",
     "user": {
       "id": "123e4567-e89b-12d3-a456-426614174000",
-      "user_code": "2617037",
+      "user_code": "SV617037",
       "name": "Nguyen Van A",
       "email": "vana@university.edu.vn",
       "role": "student",
@@ -498,7 +499,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Response (`200 OK`)**:
   ```json
   {
-    "student_id": "1316593",
+    "student_id": "SV316593",
     "cumulative_gpa": 2.38,
     "total_passed_credits": 127,
     "total_attempted_credits": 127,
@@ -507,7 +508,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     "is_graduated": true,
     "semester_gpas": [
       {
-        "semester_code": "HK131",
+        "semester_code": "S01",
         "gpa": 2.09,
         "semester_gpa": 2.09,
         "attempted_credits": 16,
@@ -515,7 +516,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
         "courses_count": 6
       },
       {
-        "semester_code": "HK132",
+        "semester_code": "S02",
         "gpa": 2.38,
         "semester_gpa": 2.38,
         "attempted_credits": 17,
@@ -534,7 +535,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Endpoint**: `GET /api/v1/students/{student_id}/current`
 - **Auth Required**: Yes (`Admin`, student self, or `Lecturer` teaching this student)
 - **Path Parameters**: `student_id` (*string*)
-- **Description**: Returns all courses registered by the student in the current active academic term (dynamically resolved from active semester, currently `HK261`), including class code, section group, credit weight, and lecturer details.
+- **Description**: Returns all courses registered by the student in the current active academic term (dynamically resolved from active semester, currently `S61`), including class code, section group, credit weight, and lecturer details.
 - **Response (`200 OK`)**:
   ```json
   [
@@ -542,9 +543,9 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
       "course_code": "CO4029",
       "course_name": "Đồ án Chuyên ngành",
       "credits": 2,
-      "class_id": "HK261_CO4029_L01",
+      "class_id": "S61_CO4029_L01",
       "class_group": "L01",
-      "lecturer_id": "1300746",
+      "lecturer_id": "GV00026",
       "lecturer_name": "Ngô Quốc An",
       "retaken": false,
       "status": null
@@ -553,9 +554,9 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
       "course_code": "SP1037",
       "course_name": "Tư tưởng Hồ Chí Minh",
       "credits": 2,
-      "class_id": "HK261_SP1037_L03",
+      "class_id": "S61_SP1037_L03",
       "class_group": "L03",
-      "lecturer_id": "1387855",
+      "lecturer_id": "GV00027",
       "lecturer_name": "Huỳnh Ngọc Khôi",
       "retaken": false,
       "status": null
@@ -565,9 +566,9 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Error Codes**:
   - `403 Forbidden`: Insufficient permissions.
   - `404 Not Found`:
-    - Student does not exist: `{"detail": "Student '2617037' not found"}`
-    - Student already graduated: `{"detail": "Student '1316593' has already graduated and has no registered classes in semester HK261"}`
-    - Student not registered in current semester: `{"detail": "Student '1664698' has not registered for any classes in semester HK261"}`
+    - Student does not exist: `{"detail": "Student 'SV617037' not found"}`
+    - Student already graduated: `{"detail": "Student 'SV316593' has already graduated and has no registered classes in semester S61"}`
+    - Student not registered in current semester: `{"detail": "Student 'SV664698' has not registered for any classes in semester S61"}`
 
 ---
 
@@ -596,6 +597,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Endpoint**: `DELETE /api/v1/students/{student_id}`
 - **Auth Required**: Yes (`Admin` only)
 - **Response (`204 No Content`)**
+- **Error Codes**: `400 Bad Request` (`GRADED_ENROLLMENTS_EXIST` — blocked if official graded enrollment records exist), `403 Forbidden`, `404 Not Found`.
 
 ---
 
@@ -620,7 +622,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "lecturer_id": "GV1001",
+    "lecturer_id": "GV00001",
     "departments": "Khoa Khoa học & Kỹ thuật Máy tính",
     "user_id": "123e4567-e89b-12d3-a456-426614174000"
   }
@@ -642,28 +644,28 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Endpoint**: `GET /api/v1/lecturers/{lecturer_id}/current`
 - **Auth Required**: Yes (`Admin` or self `lecturer_id == current_user.user_code`)
 - **Path Parameters**: `lecturer_id` (*string*)
-- **Description**: Returns all academic classes assigned to this lecturer for the currently active semester (dynamically resolved from `semesters.is_active = true`, e.g. `HK261`), including course details and enrolled student count.
+- **Description**: Returns all academic classes assigned to this lecturer for the currently active semester (dynamically resolved from `semesters.is_active = true`, e.g. `S61`), including course details and enrolled student count.
 - **Response (`200 OK`)**:
   ```json
   [
     {
-      "class_id": "HK261_CO1005_L01",
+      "class_id": "S61_CO1005_L01",
       "class_group": "L01",
       "course_code": "CO1005",
       "course_name": "Nhập môn Điện toán",
       "credits": 3,
-      "semester_code": "HK261",
+      "semester_code": "S61",
       "academic_year": "2026-2027",
       "term": 1,
       "total_students": 116
     },
     {
-      "class_id": "HK261_CO3139_L01",
+      "class_id": "S61_CO3139_L01",
       "class_group": "L01",
       "course_code": "CO3139",
       "course_name": "Chuyển đổi số",
       "credits": 3,
-      "semester_code": "HK261",
+      "semester_code": "S61",
       "academic_year": "2026-2027",
       "term": 1,
       "total_students": 70
@@ -672,7 +674,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   ```
 - **Error Codes**:
   - `403 Forbidden`: Lecturer accessing another lecturer's classes, or student role.
-  - `404 Not Found`: Lecturer with ID does not exist (`{"detail": "Lecturer 'GV9999' not found"}`).
+  - `404 Not Found`: Lecturer with ID does not exist (`{"detail": "Lecturer 'GV99999' not found"}`).
 
 ---
 
@@ -963,16 +965,16 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   ```json
   [
     {
-      "semester_code": "HK261",
+      "semester_code": "S61",
       "academic_year": "2026-2027",
       "term": 1,
       "is_active": true,
       "withdraw_deadline": null
     },
     {
-      "semester_code": "HK253",
+      "semester_code": "S52",
       "academic_year": "2025-2026",
-      "term": 3,
+      "term": 2,
       "is_active": false,
       "withdraw_deadline": null
     }
@@ -988,7 +990,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Response (`200 OK`)**:
   ```json
   {
-    "semester_code": "HK261",
+    "semester_code": "S61",
     "academic_year": "2026-2027",
     "term": 1,
     "is_active": true,
@@ -1006,7 +1008,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body** (`is_active` and `withdraw_deadline` optional):
   ```json
   {
-    "semester_code": "HK231",
+    "semester_code": "S31",
     "academic_year": "2023-2024",
     "term": 1,
     "is_active": false,
@@ -1066,11 +1068,11 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "class_id": "HK231_CS101_L01",
+    "class_id": "S31_CS101_L01",
     "class_group": "L01",
     "course_code": "CS101",
-    "semester_code": "HK231",
-    "lecturer_id": "GV1001"
+    "semester_code": "S31",
+    "lecturer_id": "GV00001"
   }
   ```
 - **Response (`201 Created`)**: `AcademicClassResponse`
@@ -1084,23 +1086,23 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Response (`200 OK`)**:
   ```json
   {
-    "class_id": "HK231_CS101_L01",
+    "class_id": "S31_CS101_L01",
     "class_group": "L01",
     "course_code": "CS101",
-    "semester_code": "HK231",
-    "lecturer_id": "GV1001",
+    "semester_code": "S31",
+    "lecturer_id": "GV00001",
     "course": {
       "course_code": "CS101",
       "course_name": "Nhập môn Lập trình",
       "credits": 4
     },
     "semester": {
-      "semester_code": "HK231",
+      "semester_code": "S31",
       "academic_year": "2023-2024",
       "term": 1
     },
     "lecturer": {
-      "lecturer_id": "GV1001",
+      "lecturer_id": "GV00001",
       "departments": "Khoa Khoa học & Kỹ thuật Máy tính",
       "user_id": "123e4567-e89b-12d3-a456-426614174000"
     }
@@ -1123,6 +1125,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Endpoint**: `DELETE /api/v1/classes/{class_id}`
 - **Auth Required**: Yes (Admin only)
 - **Response (`204 No Content`)**
+- **Error Codes**: `400 Bad Request` (`GRADED_ENROLLMENTS_EXIST` — blocked if graded enrollment records already exist), `403 Forbidden`, `404 Not Found`.
 
 ---
 
@@ -1150,10 +1153,10 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "student_id": "2617037",
-    "class_id": "HK231_CS101_L01",
+    "student_id": "SV617037",
+    "class_id": "S31_CS101_L01",
     "course_code": "CS101",
-    "semester_code": "HK231",
+    "semester_code": "S31",
     "retaken": false,
     "status": "enrolled"
   }
@@ -1236,14 +1239,17 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     "status": "ok",
     "service": "dacn-model-service",
     "model_status": "loaded",
-    "fail_threshold": 0.9309,
-    "total_records_cached": 424158,
+    "fail_threshold": 0.403846,
+    "total_records_cached": 394788,
     "metrics": {
-      "threshold": 0.93092,
-      "roc_auc": 0.9494,
-      "average_precision": 0.4321,
-      "accuracy": 0.9762,
-      "f1": 0.4464
+      "threshold": 0.796518,
+      "calibrated_threshold": 0.403846,
+      "calibration_method": "isotonic",
+      "brier_score": 0.034508,
+      "calibrated_f1": 0.8268,
+      "roc_auc": 0.9835,
+      "average_precision": 0.9207,
+      "f1": 0.8268
     }
   }
   ```
@@ -1254,15 +1260,15 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 #### 2. Predict All Enrolled Courses for a Student (Term Dashboard)
 
 - **Endpoint**: `GET /api/v1/predictions/students/{student_id}`
-- **Alternative POST**: `POST /api/v1/predictions/student` with body `{"student_id": "2100512", "semester_code": "HK261"}`
+- **Alternative POST**: `POST /api/v1/predictions/student` with body `{"student_id": "SV100512", "semester_code": "S61"}`
 - **Auth Required**: Yes (`student` can only access own MSSV; `lecturer` teaching this student or `admin`)
 - **Query Parameters**:
-  - `semester_code` (*string*, optional): Defaults to currently active semester (e.g. `HK261`)
+  - `semester_code` (*string*, optional): Defaults to currently active semester (e.g. `S61`)
 - **Response (`200 OK`)**: `StudentPredictionResponse`
   ```json
   {
-    "student_id": "2100512",
-    "semester_code": "HK261",
+    "student_id": "SV100512",
+    "semester_code": "S61",
     "total_courses": 2,
     "at_risk_count": 0,
     "predicted_semester_gpa4": 2.5,
@@ -1377,7 +1383,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 #### 4. Predict Risk & Batch Analytics for an Entire Class (Lecturer / Admin)
 
 - **Endpoint**: `GET /api/v1/predictions/classes/{class_id}`
-- **Alternative POST**: `POST /api/v1/predictions/class` with body `{"class_id": "HK261_CO1023_L02", "include_shap": true}`
+- **Alternative POST**: `POST /api/v1/predictions/class` with body `{"class_id": "S61_CO1023_L02", "include_shap": true}`
 - **Auth Required**: Yes (`ROLE_LECTURER` who teaches the class, or `ROLE_ADMIN`. `ROLE_STUDENT` receives `403 Forbidden`)
 - **Query Parameters**:
   - `include_shap` (*boolean*, optional, default: `true`): Whether to include top SHAP explanatory risk factors per student
@@ -1385,13 +1391,13 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Response (`200 OK`)**: `ClassPredictionResponse`
   ```json
   {
-    "class_id": "HK261_CO1023_L02",
+    "class_id": "S61_CO1023_L02",
     "course_code": "CO1023",
     "course_name": "Hệ thống số",
     "credits": 3,
     "class_group": "L02",
     "lecturer_name": "Đặng Anh Phúc",
-    "semester_code": "HK261",
+    "semester_code": "S61",
     "inference_time_ms": 78.78,
     "analytics": {
       "total_students": 40,
@@ -1422,7 +1428,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
     },
     "students": [
       {
-        "student_id": "2642009",
+        "student_id": "SV642009",
         "student_name": "Nguyễn Văn C",
         "fail_probability": 0.952,
         "predicted_course_fail": 1,
@@ -1443,7 +1449,12 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
             "feature": "lab",
             "shap_value": 0.42,
             "impact": "INCREASE_RISK",
-            "description": "Điểm lab (2.5) thấp làm tăng nguy cơ rớt môn."
+            "description": "Điểm lab (2.5) thấp làm tăng nguy cơ rớt môn.",
+            "category": "IN_TERM_MARKS",
+            "label": "Điểm thực hành / Lab",
+            "evidence": "2.5/10",
+            "contribution_pct": 100.0,
+            "severity": "MEDIUM"
           }
         ]
       }
@@ -1453,13 +1464,13 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Error Codes**:
   - `401 Unauthorized`: Token invalid or expired.
   - `403 Forbidden`: Authenticated user is a student, or a lecturer attempting to view a class they do not teach (`{"detail": "Access forbidden: lecturers can only access predictions for classes they teach"}`).
-  - `404 Not Found`: Class ID not found in database or model cache (`{"detail": "Class 'HK261_CO1023_L99' not found in database"}`).
+  - `404 Not Found`: Class ID not found in database or model cache (`{"detail": "Class 'S61_CO1023_L99' not found in database"}`).
   - `502 Bad Gateway`: Model Service returned an unexpected HTTP status (`UPSTREAM_MODEL_ERROR`).
   - `503 Service Unavailable`: AI Model Service is unreachable or timed out (`EXTERNAL_SERVICE_UNAVAILABLE`).
 
 ---
 
-#### 5. Course Counterfactual Recourse & 14-Scenario Advice
+#### 5. Course Counterfactual Recourse & 19-Scenario Advice
 
 - **Endpoint**: `POST /api/v1/predictions/course/counterfactual`
 - **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
@@ -1510,7 +1521,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 
 - **Endpoint**: `GET /api/v1/predictions/students/{student_id}/what-if/context`
 - **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
-- **Path Parameters**: `student_id` (*string*, e.g. `2252401`)
+- **Path Parameters**: `student_id` (*string*, e.g. `SV252401`)
 - **Description**: Aggregates live transcript CPA (deduplicated per course and excluding `dropped`/`withdrawn`, ungraded `passed=None`, and exempted `final_score=12.0` from GPA/CPA while counting exempted credits in `total_passed_credits`), past retake credits, curriculum credit blocks, sorted improvable/completed courses, uncompleted course count, and optional baseline ML simulation (`course_improvements=[]`) if eligible.
 - **Response (`200 OK`)**: `StudentWhatIfContextResponse`
   - Returns `is_eligible: false` with a Vietnamese `ineligible_reason` and `baseline_simulation: null` cleanly (without throwing `400`) if the student has already graduated (`CO4337` passed) or has `accumulated_graded_credits == 0`.
@@ -1525,7 +1536,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**: `StudentWhatIfSimulateRequest`
   ```json
   {
-    "student_id": "2252401",
+    "student_id": "SV252401",
     "target_degree_gpa": 3.2,
     "remaining_semesters": 4,
     "course_improvements": [
@@ -1547,7 +1558,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**: `StudentWhatIfRecommendRequest`
   ```json
   {
-    "student_id": "2252401",
+    "student_id": "SV252401",
     "target_degree_gpa": 3.2,
     "remaining_semesters": 4,
     "desired_max_remaining_gpa": null,
@@ -1590,8 +1601,8 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
         "session_id": "3a9cbc45-0811-4655-9486-0873774e3a7b",
         "course_code": "CO1005",
         "course_name": "Nhập môn Điện toán",
-        "semester_code": "HK261",
-        "student_id": "2028899",
+        "semester_code": "S61",
+        "student_id": "SV028899",
         "student_name": "Trần Quang Hiếu",
         "lecturer_id": "GV00001",
         "lecturer_name": "Ngô Quốc An",
@@ -1624,13 +1635,13 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
   [
     {
       "id": "3a9cbc45-0811-4655-9486-0873774e3a7b",
-      "student_id": "2028899",
+      "student_id": "SV028899",
       "student_name": "Trần Quang Hiếu",
       "lecturer_id": "GV00001",
       "lecturer_name": "Ngô Quốc An",
       "course_code": "CO1005",
       "course_name": "Nhập môn Điện toán",
-      "semester_code": "HK261",
+      "semester_code": "S61",
       "topic": "Cố vấn can thiệp rủi ro giữa kỳ",
       "risk_level": "CRITICAL",
       "status": "ACTIVE",
@@ -1666,9 +1677,9 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 - **Request Body**:
   ```json
   {
-    "student_id": "2028899",
+    "student_id": "SV028899",
     "course_code": "CO1005",
-    "semester_code": "HK261",
+    "semester_code": "S61",
     "topic": "Cố vấn can thiệp rủi ro giữa kỳ",
     "risk_level": "CRITICAL",
     "lecturer_id": "GV00001"
@@ -1813,7 +1824,7 @@ Returned when payload fails Pydantic validation (e.g. invalid email format, miss
 
 > **Role Required**: All endpoints in this section require an authenticated **`ROLE_ADMIN`** JWT (`401 Unauthorized` if unauthenticated, `403 Forbidden` for Student/Lecturer).
 
-These endpoints act as the Backend control plane for the Modal-hosted Model Service (`dacn-risk-prediction/model@ce13150d`). Only **one** sync or retrain job may run at a time (enforced by PostgreSQL partial unique index `uq_ml_jobs_single_active`), and completed jobs are protected by configurable cooldowns (`ML_SYNC_COOLDOWN_SECONDS=60`, `ML_RETRAIN_COOLDOWN_SECONDS=300`; stale timeout `ML_JOB_STALE_TIMEOUT_SECONDS=1200`).
+These endpoints act as the Backend control plane for the Modal-hosted Model Service (`dacn-risk-prediction/model@1cb92cdb`). Only **one** sync or retrain job may run at a time (enforced by PostgreSQL partial unique index `uq_ml_jobs_single_active`), and completed jobs are protected by configurable cooldowns (`ML_SYNC_COOLDOWN_SECONDS=60`, `ML_RETRAIN_COOLDOWN_SECONDS=300`; stale timeout `ML_JOB_STALE_TIMEOUT_SECONDS=1200`).
 
 #### 1. Get Model Service Status & Active Job
 - **Endpoint**: `GET /api/v1/admin/ml/status`
@@ -1829,7 +1840,7 @@ These endpoints act as the Backend control plane for the Modal-hosted Model Serv
       "model_status": "loaded",
       "fail_threshold": 0.403846,
       "total_records_cached": 394788,
-      "metrics": { "roc_auc": 0.9835, "average_precision": 0.9207, "f1": 0.827 },
+      "metrics": { "roc_auc": 0.9835, "average_precision": 0.9207, "f1": 0.8268, "brier_score": 0.034508 },
       "student_snapshots_cached": 75596,
       "artifact_source": "volume",
       "data_version": "2026-12-26T16:40:12Z",
@@ -1838,8 +1849,8 @@ These endpoints act as the Backend control plane for the Modal-hosted Model Serv
       "model_updated_at": "2026-12-26T16:43:05Z",
       "student_tier_metrics": {
         "dropout_roc_auc": 0.9653,
-        "interval_80_coverage": 0.802,
-        "median_mae": 0.24,
+        "interval_80_coverage": 0.7943,
+        "median_mae": 0.3879,
         "overload_pct_inverse_increase": 0.0
       },
       "active_job": null
@@ -1860,7 +1871,8 @@ These endpoints act as the Backend control plane for the Modal-hosted Model Serv
 - **Error Codes**:
   - `409 Conflict` (`ML_JOB_CONFLICT`): another `SYNC_DATA` or `RETRAIN_MODELS` job is active.
   - `429 Too Many Requests` (`ML_COOLDOWN_ACTIVE`): within `ML_SYNC_COOLDOWN_SECONDS`; includes `Retry-After` header and `error.details.retry_after_seconds`.
-  - `502 Bad Gateway` (`UPSTREAM_MODEL_AUTH_ERROR`): `MODEL_SERVICE_ADMIN_KEY` does not match Model Service `INTERNAL_ADMIN_API_KEY`.
+  - `502 Bad Gateway` (`UPSTREAM_MODEL_AUTH_ERROR`): `MODEL_SERVICE_ADMIN_KEY` does not match Model Service `INTERNAL_ADMIN_API_KEY` (job row compensated to `FAILED` immediately if already inserted).
+  - `502 Bad Gateway` (`UPSTREAM_MODEL_ERROR`): Model Service returned an unexpected HTTP error while spawning the job (job row compensated to `FAILED` immediately if already inserted).
   - `503 Service Unavailable` (`EXTERNAL_SERVICE_UNAVAILABLE`): `MODEL_SERVICE_ADMIN_KEY` unset or Model Service unreachable (job row compensated to `FAILED` immediately if already inserted).
 
 #### 3. Trigger Production Model Retraining
@@ -2109,6 +2121,11 @@ export interface LecturerCreatePayload {
   user_id?: string | null;
 }
 
+export interface LecturerUpdatePayload {
+  departments?: string | null;
+  user_id?: string | null;
+}
+
 export interface LecturerCurrentClassItem {
   class_id: string;
   class_group: string;
@@ -2166,6 +2183,11 @@ export interface CourseCreatePayload {
   course_code: string;
   course_name: string;
   credits: number;
+}
+
+export interface CourseUpdatePayload {
+  course_name?: string | null;
+  credits?: number | null;
 }
 
 export interface CoursePrerequisiteCreatePayload {
@@ -2298,6 +2320,13 @@ export interface AcademicClassCreatePayload {
   lecturer_id?: string | null;
 }
 
+export interface AcademicClassUpdatePayload {
+  class_group?: string | null;
+  course_code?: string | null;
+  semester_code?: string | null;
+  lecturer_id?: string | null;
+}
+
 // ==========================================
 // Enrollment & Grade Types
 // ==========================================
@@ -2327,7 +2356,18 @@ export interface EnrollmentCreatePayload {
   class_id: string;
   course_code: string;
   semester_code: string;
-  retaken?: boolean;
+  retaken?: boolean | null;
+  quiz?: number | null;
+  lab?: number | null;
+  btl?: number | null;
+  giua_ky?: number | null;
+  cuoi_ky?: number | null;
+  final_score?: number | null;
+  letter_grade?: string | null;
+  gpa_4?: number | null;
+  passed?: boolean | null;
+  semester_gpa_4?: number | null;
+  final_gpa_4?: number | null;
   status?: string | null;
 }
 
@@ -2789,6 +2829,10 @@ export interface MlJobListResponse {
   total: number;
 }
 
+export interface AdminMlRetrainRequest {
+  sync_before_retrain?: boolean;
+}
+
 export interface AdminMlStatusResponse {
   service_online: boolean;
   health: AdminMlHealthSnapshot | null;
@@ -2879,6 +2923,10 @@ export interface AdvisingAppointmentCreatePayload {
   notes?: string | null;
 }
 
+export interface AdvisingAppointmentStatusUpdatePayload {
+  status: AppointmentStatus;
+}
+
 export interface AdvisingActionTask {
   id: string; // UUID
   session_id: string; // UUID
@@ -2899,6 +2947,10 @@ export interface AdvisingActionTaskCreatePayload {
   description?: string | null;
   deadline: string;
   priority?: TaskPriority;
+}
+
+export interface AdvisingActionTaskTogglePayload {
+  completed: boolean;
 }
 
 export interface UnreadCountResponse {

@@ -264,7 +264,7 @@ def test_admin_crud_endpoints(
         },
     )
     assert create_res.status_code == status.HTTP_201_CREATED
-    assert create_res.json()["admin_id"] == "AD001"
+    assert create_res.json()["admin_id"] == "AD00001"
 
     # Duplicate returns 409
     dup_res = client.post(
@@ -302,7 +302,7 @@ def test_admin_crud_endpoints(
         "/api/v1/users/",
         headers=headers,
         json={
-            "user_code": "AD002",
+            "user_code": "AD00002",
             "name": "Admin Two",
             "email": "admin2@hcmut.edu.vn",
             "role": "admin",
@@ -314,15 +314,15 @@ def test_admin_crud_endpoints(
         "/api/v1/admins/",
         headers=headers,
         json={
-            "admin_id": "AD002",
+            "admin_id": "AD00002",
             "department": "Phong Khao Thi",
             "user_id": other_user_res.json()["id"],
         },
     )
     assert other_admin_create.status_code == status.HTTP_201_CREATED
-    del_res = client.delete("/api/v1/admins/AD002", headers=headers)
+    del_res = client.delete("/api/v1/admins/AD00002", headers=headers)
     assert del_res.status_code == status.HTTP_204_NO_CONTENT
-    assert client.get("/api/v1/admins/AD002", headers=headers).status_code == status.HTTP_404_NOT_FOUND
+    assert client.get("/api/v1/admins/AD00002", headers=headers).status_code == status.HTTP_404_NOT_FOUND
 
 
 def test_global_app_exception_handler(client: TestClient) -> None:
@@ -397,7 +397,7 @@ def test_long_password_does_not_crash_and_case_insensitive_email(
         "/api/v1/users/",
         headers=auth_headers(seeded_entities["admin_user"]),
         json={
-            "user_code": "2699001",
+            "user_code": "SV699001",
             "name": "Long Pass User",
             "email": "longpass@hcmut.edu.vn",
             "role": "student",
@@ -420,14 +420,14 @@ def test_admin_system_stats_and_atomic_active_semester(
     assert stats["students_count"] >= 2
     assert stats["lecturers_count"] >= 1
     assert stats["courses_count"] >= 1
-    assert stats["active_semester_code"] == "HK261"
+    assert stats["active_semester_code"] == "S61"
 
-    # Creating a new active semester atomically deactivates HK261
+    # Creating a new active semester atomically deactivates S61
     create_sem = client.post(
         "/api/v1/semesters/",
         headers=headers,
         json={
-            "semester_code": "HK262",
+            "semester_code": "S62",
             "academic_year": "2026-2027",
             "term": 2,
             "is_active": True,
@@ -437,11 +437,11 @@ def test_admin_system_stats_and_atomic_active_semester(
 
     all_sems = client.get("/api/v1/semesters/", headers=headers).json()
     active_sems = [s for s in all_sems if s["is_active"]]
-    assert [s["semester_code"] for s in active_sems] == ["HK262"]
+    assert [s["semester_code"] for s in active_sems] == ["S62"]
 
-    # Switching back via PUT atomically deactivates HK262
-    switch_back = client.put("/api/v1/semesters/HK261", headers=headers, json={"is_active": True})
+    # Switching back via PUT atomically deactivates S62
+    switch_back = client.put("/api/v1/semesters/S61", headers=headers, json={"is_active": True})
     assert switch_back.status_code == status.HTTP_200_OK
     all_sems_after = client.get("/api/v1/semesters/", headers=headers).json()
     active_after = [s for s in all_sems_after if s["is_active"]]
-    assert [s["semester_code"] for s in active_after] == ["HK261"]
+    assert [s["semester_code"] for s in active_after] == ["S61"]

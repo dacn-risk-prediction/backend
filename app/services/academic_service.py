@@ -43,7 +43,7 @@ class AcademicService:
         Args:
             db: Database session.
             student_id: Student code identifier.
-            up_to_semester: Optional semester code boundary (e.g. 'HK142') to evaluate
+            up_to_semester: Optional semester code boundary (e.g. 'S12') to evaluate
                 historical GPA at that point in time.
             only_passed: If True (default), includes only passed courses in the weighted
                 average (standard degree completion calculation).
@@ -70,7 +70,7 @@ class AcademicService:
         Args:
             db: Database session.
             student_id: Student code identifier.
-            semester_code: Target semester (e.g. 'HK231').
+            semester_code: Target semester (e.g. 'S31').
 
         Returns:
             Weighted term GPA rounded to 2 decimal places, or 0.0 if no courses.

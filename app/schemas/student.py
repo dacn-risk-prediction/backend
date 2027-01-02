@@ -52,7 +52,7 @@ class StudentCreate(StudentBase):
         min_length=1,
         max_length=50,
         description="Student code referencing users.user_code",
-        examples=["2617037"],
+        examples=["SV617037"],
     )
     user_id: uuid.UUID | None = Field(
         default=None,
@@ -88,7 +88,7 @@ class StudentDetailResponse(StudentResponse):
 
 class SemesterGpaItem(BaseModel):
     """Per-semester GPA and credit performance breakdown."""
-    semester_code: str = Field(..., description="Semester code identifier", examples=["HK131"])
+    semester_code: str = Field(..., description="Semester code identifier", examples=["S01"])
     gpa: float = Field(..., ge=0.0, le=4.0, description="Weighted GPA of all classes in this semester", examples=[2.09])
     semester_gpa: float = Field(..., ge=0.0, le=4.0, description="Alias for semester GPA", examples=[2.09])
     attempted_credits: int = Field(..., ge=0, description="Total credits registered in semester", examples=[16])
@@ -98,7 +98,7 @@ class SemesterGpaItem(BaseModel):
 
 class StudentAcademicSummaryResponse(BaseModel):
     """Overall academic summary including Cumulative GPA, credits, and semester history."""
-    student_id: str = Field(..., description="Student identification code", examples=["1316593"])
+    student_id: str = Field(..., description="Student identification code", examples=["SV316593"])
     cumulative_gpa: float = Field(..., ge=0.0, le=4.0, description="Cumulative GPA across all passed courses", examples=[2.38])
     total_passed_credits: int = Field(..., ge=0, description="Total accumulated degree credits", examples=[127])
     total_attempted_credits: int = Field(..., ge=0, description="Total attempted credits across all terms", examples=[127])
@@ -116,9 +116,9 @@ class StudentCurrentCourseItem(BaseModel):
     course_code: str = Field(..., description="Course code identifier", examples=["CO4029"])
     course_name: str = Field(..., description="Official title of the course", examples=["Đồ án Chuyên ngành"])
     credits: int = Field(..., ge=0, description="Academic course credits", examples=[2])
-    class_id: str | None = Field(default=None, description="Academic class identifier", examples=["HK261_CO4029_L01"])
+    class_id: str | None = Field(default=None, description="Academic class identifier", examples=["S61_CO4029_L01"])
     class_group: str | None = Field(default=None, description="Class section / group code", examples=["L01"])
-    lecturer_id: str | None = Field(default=None, description="Assigned lecturer code", examples=["1300746"])
+    lecturer_id: str | None = Field(default=None, description="Assigned lecturer code", examples=["GV00026"])
     lecturer_name: str | None = Field(default=None, description="Lecturer full name", examples=["Ngô Quốc An"])
     retaken: bool = Field(default=False, description="Whether this course is retaken", examples=[False])
     status: str | None = Field(default=None, description="Enrollment status (e.g. enrolled, completed)", examples=["enrolled"])

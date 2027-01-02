@@ -17,13 +17,13 @@ def test_student_cannot_spoof_another_student_when_creating_session(
     other_student = seeded_entities["other_student"]
     academic_class = seeded_entities["academic_class"]
 
-    # Enroll student1 into HK261_CO2017_L01 so lecturer auto-resolves
+    # Enroll student1 into S61_CO2017_L01 so lecturer auto-resolves
     db_session.add(
         Enrollment(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -36,7 +36,7 @@ def test_student_cannot_spoof_another_student_when_creating_session(
         json={
             "student_id": other_student.student_id,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "topic": "Hoi bai giua ky",
             "risk_level": "WARNING",
         },
@@ -44,7 +44,7 @@ def test_student_cannot_spoof_another_student_when_creating_session(
     assert res.status_code == status.HTTP_201_CREATED
     # Must bind to authenticated student_user.user_code, NOT other_student
     assert res.json()["student_id"] == student_user.user_code
-    assert res.json()["lecturer_id"] == "GV1001"
+    assert res.json()["lecturer_id"] == "GV00001"
 
 
 def _enroll_student_in_class(db_session: Session, seeded_entities: dict[str, object]) -> None:
@@ -56,7 +56,7 @@ def _enroll_student_in_class(db_session: Session, seeded_entities: dict[str, obj
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -80,7 +80,7 @@ def test_advising_messages_unread_count_and_session_details(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "topic": "Canh bao nguy co rot mon",
             "risk_level": "CRITICAL",
         },
@@ -155,7 +155,7 @@ def test_advising_task_and_appointment_role_permissions(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "topic": "Ke hoach cai thien",
             "risk_level": "WARNING",
         },
@@ -251,7 +251,7 @@ def test_advising_notifications_feed_history_and_read_all(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "topic": "Thong bao da su kien",
             "risk_level": "WARNING",
         },
@@ -341,7 +341,7 @@ def test_appointment_two_way_one_time_confirmation_workflow(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "topic": "Dat lich hen 2 chieu",
             "risk_level": "WARNING",
         },
@@ -495,7 +495,7 @@ def test_admin_read_all_does_not_wipe_student_or_lecturer_unread(
         json={
             "student_id": student_user.user_code,
             "course_code": "CO2017",
-            "semester_code": "HK261",
+            "semester_code": "S61",
             "topic": "Test admin read safety",
             "risk_level": "WARNING",
         },

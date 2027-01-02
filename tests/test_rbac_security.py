@@ -68,7 +68,7 @@ def test_privilege_escalation_and_admin_only_mutations_blocked(
         student_id=student_user.user_code,
         class_id=academic_class.class_id,
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         status="enrolled",
     )
     db_session.add(enrollment)
@@ -109,7 +109,7 @@ def test_privilege_escalation_and_admin_only_mutations_blocked(
             client.post(
                 "/api/v1/semesters/",
                 headers=hdrs,
-                json={"semester_code": "HK271", "academic_year": "2027-2028", "term": 1},
+                json={"semester_code": "S71", "academic_year": "2027-2028", "term": 1},
             ).status_code
             == status.HTTP_403_FORBIDDEN
         )
@@ -193,7 +193,7 @@ def test_cross_user_and_lecturer_teaching_scope_idor_protection(
         student_id=student_user.user_code,
         class_id=academic_class.class_id,
         course_code="CO2017",
-        semester_code="HK261",
+        semester_code="S61",
         status="enrolled",
     )
     db_session.add(enrollment)
@@ -227,7 +227,7 @@ def test_cross_user_and_lecturer_teaching_scope_idor_protection(
             json={
                 "student_id": other_student_user.user_code,
                 "course_code": "CO2017",
-                "semester_code": "HK261",
+                "semester_code": "S61",
                 "topic": "Unauthorized outreach",
             },
         ).status_code
@@ -243,7 +243,7 @@ def test_cross_user_and_lecturer_teaching_scope_idor_protection(
                 "student_id": student_user.user_code,
                 "lecturer_id": other_lecturer_user.user_code,
                 "course_code": "CO2017",
-                "semester_code": "HK261",
+                "semester_code": "S61",
                 "topic": "Wrong lecturer",
             },
         ).status_code
@@ -270,7 +270,7 @@ def test_cross_user_and_lecturer_teaching_scope_idor_protection(
         AsyncMock(
             return_value={
                 "student_id": student_user.user_code,
-                "semester_code": "HK261",
+                "semester_code": "S61",
                 "total_courses": 0,
                 "at_risk_count": 0,
                 "predicted_semester_gpa4": 3.0,
@@ -313,7 +313,7 @@ def test_login_and_ai_force_refresh_rate_limiting(
             student_id=student_user.user_code,
             class_id=academic_class.class_id,
             course_code="CO2017",
-            semester_code="HK261",
+            semester_code="S61",
             status="enrolled",
         )
     )
@@ -322,7 +322,7 @@ def test_login_and_ai_force_refresh_rate_limiting(
     cf_payload = {
         "student_id": student_user.user_code,
         "course_code": "CO2017",
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "target_goal": "GRADE_B",
         "already_at_target": False,
         "is_feasible": True,
@@ -370,7 +370,7 @@ def test_login_and_ai_force_refresh_rate_limiting(
     body = {
         "student_id": student_user.user_code,
         "course_code": "CO2017",
-        "semester_code": "HK261",
+        "semester_code": "S61",
         "target_goal": "GRADE_B",
         "force_refresh": True,
     }
